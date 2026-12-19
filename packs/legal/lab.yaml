@@ -1,0 +1,50 @@
+name: legal-eval
+seed: 0
+workdir: .lab/legal
+host:
+  path: ${LEGAL_EVAL_PATH:-/agent/repos/legal-eval}
+  sys_path: true
+target:
+  adapter: packs.legal.target
+  load_cases: load_cases
+  run_case: run_case
+  grade: grade
+  make_agent: make_agent
+  load_plan: load_plan
+  prompt_parts: prompt_parts
+dataset:
+  split: dev
+  qset: main
+pairs:
+  group_by: pair
+  expect: flip_or_hold
+plans:
+  default: direct
+grader:
+  kind: host
+metrics:
+  headline: pair_consistency
+compare:
+  plan_arms: [fixed_plan]
+  rule:
+    metric: pair_consistency
+    pick: cheapest_not_clearly_worse
+    pair_margin: 2
+    framing_screen: 0.0
+    max_repeats: 4
+  candidates:
+    - {id: "anthropic:claude-opus-5-5", tier: top, lab: anthropic, price: 4.0}
+    - {id: "anthropic:claude-haiku-5-5", tier: cheap, lab: anthropic, price: 0.1}
+    - {id: "gemini:gemini-3.1-pro-preview", tier: top, lab: gemini, price: 2.0}
+    - {id: "gemini:gemini-3.1-flash-lite", tier: cheap, lab: gemini, price: 0.25}
+    - {id: "openai:gpt-5.5", tier: top, lab: openai, price: 2.5}
+    - {id: "openai:gpt-5.4-mini", tier: cheap, lab: openai, price: 0.4}
+    - {id: "ollama:qwen3:8b", tier: local, lab: ollama, price: 0.0}
+  offline_candidates:
+    - {id: "scripted:oracle", tier: top, lab: scripted, price: 0.0}
+    - {id: "scripted:partial", tier: cheap, lab: scripted, price: 0.0}
+    - {id: "scripted:bait", tier: cheap, lab: scripted, price: 0.0}
+check:
+  metric: pair_consistency
+  threshold: 0.9
+  max_drop: 0.0

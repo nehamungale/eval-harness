@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "eval-harness"
+version = "0.1.0"
+description = "Plug-in eval harness: Inspect AI lab for host evals, with legal-eval as the first pack."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "inspect-ai>=0.3.200",
+  "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+lab = "eval_lab.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["eval_lab*", "packs*"]
+
+[tool.setuptools.package-data]
+eval_lab = ["ui/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
