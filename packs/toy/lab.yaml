@@ -1,0 +1,34 @@
+name: toy-agent
+seed: 0
+workdir: .lab/toy
+host:
+  path: ${TOY_AGENT_PATH:-/agent/repos/toy-agent-eval}
+  sys_path: true
+target:
+  adapter: packs.toy.target
+  load_cases: load_cases
+  run_case: run_case
+  grade: grade
+  make_agent: make_agent
+  load_plan: load_plan
+  prompt_parts: prompt_parts
+dataset:
+  split: all
+pairs:
+  group_by: pair
+  expect: flip_or_hold
+compare:
+  plan_arms: [direct]
+  rule:
+    metric: pair_consistency
+    pick: cheapest_not_clearly_worse
+    pair_margin: 1
+    framing_screen: 0.0
+    max_repeats: 2
+  offline_candidates:
+    - {id: "scripted:oracle", tier: top, lab: scripted, price: 0.0}
+    - {id: "scripted:bait", tier: cheap, lab: scripted, price: 0.0}
+check:
+  metric: pair_consistency
+  threshold: 0.9
+  max_drop: 0.0

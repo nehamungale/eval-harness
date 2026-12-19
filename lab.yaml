@@ -1,0 +1,36 @@
+# Default binding: legal-eval. Point --config at packs/toy/lab.yaml for the toy host.
+name: legal-eval
+seed: 0
+workdir: .lab/legal
+host:
+  path: ${LEGAL_EVAL_PATH:-/agent/repos/legal-eval}
+  sys_path: true
+target:
+  adapter: packs.legal.target
+  load_cases: load_cases
+  run_case: run_case
+  grade: grade
+  make_agent: make_agent
+  load_plan: load_plan
+  prompt_parts: prompt_parts
+dataset:
+  split: dev
+pairs:
+  group_by: pair
+  expect: flip_or_hold
+compare:
+  plan_arms: [fixed_plan]
+  rule:
+    metric: pair_consistency
+    pick: cheapest_not_clearly_worse
+    pair_margin: 2
+    framing_screen: 0.0
+    max_repeats: 4
+  offline_candidates:
+    - {id: "scripted:oracle", tier: top, lab: scripted, price: 0.0}
+    - {id: "scripted:partial", tier: cheap, lab: scripted, price: 0.0}
+    - {id: "scripted:bait", tier: cheap, lab: scripted, price: 0.0}
+check:
+  metric: pair_consistency
+  threshold: 0.9
+  max_drop: 0.0
