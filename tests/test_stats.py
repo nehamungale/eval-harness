@@ -38,3 +38,4 @@ def test_interval_verdict_pass_fail_inconclusive():
     assert interval_verdict(0.95, {"low": 0.9, "high": 0.99}, 0.95, 0.9) == "PASS"
     assert interval_verdict(0.4, {"low": 0.2, "high": 0.55}, 0.95, 0.9) == "FAIL"
     assert interval_verdict(0.88, {"low": 0.7, "high": 0.96}, 0.95, 0.8) == "INCONCLUSIVE"
+    assert interval_verdict(0.5, None, 1.0, 0.9) == "FAIL"

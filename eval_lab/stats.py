@@ -256,7 +256,11 @@ def interval_verdict(
         if high is not None and high < reference:
             return "FAIL"
         if score < reference:
-            if high is None or high >= reference:
+            # No interval: a point drop is a fail. With an interval, a drop
+            # whose upper bound still reaches the reference is inconclusive.
+            if high is None:
+                return "FAIL"
+            if high >= reference:
                 return "INCONCLUSIVE"
             return "FAIL"
         return None
