@@ -26,11 +26,15 @@ def _copy_host(tmp_path: Path) -> tuple[Path, Path]:
     dest = tmp_path / "toy-host"
     if real is not None:
         shutil.copytree(real, dest, ignore=shutil.ignore_patterns(".git", "__pycache__", ".venv"))
-        cases = dest / "data" / "cases.json"
     else:
         shutil.copytree(FIXTURE, dest)
-        cases = dest / "data" / "cases.json"
-    return dest, cases
+    return dest, dest / "data" / "cases.json"
+
+
+def _copy_fixture(tmp_path: Path) -> tuple[Path, Path]:
+    dest = tmp_path / "toy-fixture"
+    shutil.copytree(FIXTURE, dest)
+    return dest, dest / "data" / "cases.json"
 
 
 def _cfg_for_host(tmp_path, monkeypatch, host: Path):
@@ -48,19 +52,18 @@ def _cfg_for_host(tmp_path, monkeypatch, host: Path):
 
 
 def test_cache_invalidates_when_gold_labels_change(tmp_path, monkeypatch):
-    host, cases_path = _copy_host(tmp_path)
+    host, _cases_path = _copy_fixture(tmp_path)
     cfg = _cfg_for_host(tmp_path, monkeypatch, host)
     binding = Binding(cfg)
     cases = binding.load_cases()
     first = run_arm(cfg, binding, agent_spec="scripted:oracle", arm="direct", cases=cases, use_inspect=False)
     assert first["accuracy"] == 1.0
-    # Mutate the in-memory gold labels. toy-agent-eval caches load_cases(), so a
-    # file rewrite in this process would not change the loaded rows.
     changed = [dict(c) for c in cases]
-    expected = changed[0].get("expected")
-    changed[0]["expected"] = {"queue": "bug", "priority": "low", "action": "wait"} if isinstance(expected, dict) else "CHANGED"
+    changed[0]["expected"] = "CHANGED"
     second = run_arm(cfg, binding, agent_spec="scripted:oracle", arm="direct", cases=changed, use_inspect=False)
-    assert second["accuracy"] < 1.0
+    by_id = {row["item"]: row for row in second["results"]}
+    # A stale cache would keep the old gold label on the graded row.
+    assert by_id[changed[0]["id"]]["expected"] == "CHANGED"
     assert second["dataset_hash"] != first["dataset_hash"]
 
 
@@ -122,21 +125,46 @@ def test_previous_check_score_is_read(tmp_path):
 
 
 def test_check_fails_when_score_drops(tmp_path, monkeypatch):
-    host, cases_path = _copy_host(tmp_path)
+    host, _cases_path = _copy_fixture(tmp_path)
+    cfg = _cfg_for_host(tmp_path, monkeypatch, host)
+    cfg.check = {"metric": "pair_consistency", "threshold": 0.9, "max_drop": 0.0}
+    cfg.workdir.mkdir(parents=True, exist_ok=True)
+    cfg.pinned_path.write_text("agent: scripted:oracle\narm: direct\nseed: 0\npair_consistency: 1.0\n")
+    first = check(cfg)
+    assert first["ok"] is True
+    assert first["previous"] is None
+
+    def low_score(*args, **kwargs):
+        return {
+            "run_id": "drop-run",
+            "pair_consistency": 0.5,
+            "accuracy": 0.5,
+        }
+
+    monkeypatch.setattr("eval_lab.check.run_arm", low_score)
+    with pytest.raises(CheckFailed):
+        check(cfg)
+    last = json.loads((cfg.workdir / "last_check.json").read_text())
+    assert last["previous"] == first["score"]
+    assert last["ok"] is False
+
+
+def test_check_fails_after_real_host_gold_change(tmp_path, monkeypatch):
+    real = find_toy_agent()
+    if real is None:
+        pytest.skip("toy-agent-eval checkout missing")
+    host = tmp_path / "toy-host"
+    shutil.copytree(real, host, ignore=shutil.ignore_patterns(".git", "__pycache__", ".venv"))
     cfg = _cfg_for_host(tmp_path, monkeypatch, host)
     record = compare(cfg, offline=True)
     assert record["pick"]["agent"]
     first = check(cfg)
     assert first["ok"] is True
+    cases_path = host / "data" / "cases.json"
     data = json.loads(cases_path.read_text())
     for case in data:
-        expected = case.get("expected")
-        if isinstance(expected, dict):
-            case["expected"] = {"queue": "bug", "priority": "low", "action": "wait"}
-        else:
-            case["expected"] = "nope"
+        case["expected"] = {"queue": "bug", "priority": "low", "action": "wait"}
     cases_path.write_text(json.dumps(data))
-    toy_target._RESOLVED = None
     env = os.environ.copy()
     env["TOY_AGENT_PATH"] = str(host)
     env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
