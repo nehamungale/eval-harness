@@ -9,6 +9,7 @@ from .compare import compare
 from .config import load_config
 from .dotenv import load_dotenv
 from .init_cmd import init_host
+from .regressions import add_failures, load_regressions
 from .safety import validate_arm
 from .serve import serve
 
@@ -34,6 +35,12 @@ def main(argv: list[str] | None = None) -> int:
     p_chk.add_argument("--items", default="*")
     p_chk.add_argument("--limit", type=int)
     p_chk.add_argument("--cache", action="store_true", help="allow the result cache; check refreshes by default")
+
+    p_reg = sub.add_parser("regressions", help="grow or list the failure regression set")
+    p_reg_sub = p_reg.add_subparsers(dest="reg_cmd", required=True)
+    p_reg_add = p_reg_sub.add_parser("add", help="add failed items and pairs from a run summary")
+    p_reg_add.add_argument("run_id", help="run id whose summary.json holds the failures")
+    p_reg_sub.add_parser("list", help="print the current regression set")
 
     p_run = sub.add_parser("run", help="run one agent and arm")
     p_run.add_argument("--agent", required=True)
@@ -69,6 +76,9 @@ def _dispatch(args) -> int:
         pick = record["pick"]
         print(f"picked {pick['agent']} / {pick['arm']} ({pick['outcome']})")
         print(f"pinned {cfg.pinned_path}")
+        confirm = record.get("confirmation") or {}
+        if confirm.get("ran") or confirm.get("skipped"):
+            print(f"confirmation ran={confirm.get('ran') or []} skipped={confirm.get('skipped') or []}")
         return 0
 
     if args.cmd == "check":
@@ -77,7 +87,29 @@ def _dispatch(args) -> int:
         except CheckFailed as e:
             print(f"check failed: {e}")
             return 1
-        print(f"check ok: {record['metric']}={record['score']}")
+        verdict = record.get("verdict") or ("PASS" if record.get("ok") else "FAIL")
+        print(f"check {verdict.lower()}: {record['metric']}={record['score']}")
+        return 0
+
+    if args.cmd == "regressions":
+        if args.reg_cmd == "list":
+            data = load_regressions(cfg)
+            print(f"{len(data.get('items') or [])} items, {len(data.get('pairs') or [])} pairs")
+            for row in data.get("items") or []:
+                print(f"item {row.get('id')} tag={row.get('failure_tag')}")
+            for row in data.get("pairs") or []:
+                print(f"pair {row.get('pair')} tag={row.get('failure_tag')}")
+            return 0
+        from .safety import validate_run_id
+        import json
+        run_id = validate_run_id(args.run_id)
+        summary_path = cfg.runs_dir / f"{run_id}.summary.json"
+        if not summary_path.exists():
+            print(f"no summary for run {run_id}")
+            return 2
+        summary = json.loads(summary_path.read_text())
+        data = add_failures(cfg, summary, source=run_id)
+        print(f"regression set now {len(data['items'])} items, {len(data['pairs'])} pairs")
         return 0
 
     if args.cmd == "run":

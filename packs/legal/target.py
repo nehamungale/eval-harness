@@ -58,10 +58,18 @@ class HarnessAgent:
         self.name = spec.replace(":", "/")
         self.usage = {"in": 0, "out": 0}
 
+    def configure(self, *, seed=None, temperature=None) -> None:
+        configure = getattr(self.provider, "configure", None)
+        if callable(configure):
+            configure(seed=seed, temperature=temperature)
+
     def complete(self, system, user, item, stage):
         text, usage = self.provider.complete(system, user, item, stage)
         self.usage["in"] += int(usage.get("in") or 0)
         self.usage["out"] += int(usage.get("out") or 0)
+        for key in ("served_model", "temperature", "seed", "seed_sent", "cached"):
+            if key in usage:
+                self.usage[key] = usage[key]
         return text, usage
 
 
@@ -96,7 +104,14 @@ def make_agent(spec: str):
 def load_cases(split: str = "dev", qset: str = "main") -> list[dict]:
     host = _ensure_host()
     from legaleval.runner import in_split, items_path
-    items = json.loads(items_path(qset).read_text())
+    path = items_path(qset)
+    if not path.exists():
+        raise FileNotFoundError(
+            f"legal-eval question set {qset!r} not found at {path}. "
+            "Held-out M10 uses split=heldout on qset=main. Fresh sets live at "
+            "data/fresh/<seed>/items.json (qset fresh-<seed>)."
+        )
+    items = json.loads(path.read_text())
     out = []
     for item in items:
         row = dict(item)

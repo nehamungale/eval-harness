@@ -145,9 +145,13 @@ def test_check_fails_when_score_drops(tmp_path, monkeypatch):
          "from pathlib import Path\n"
          "from eval_lab.config import load_config\n"
          "from eval_lab.check import check, CheckFailed\n"
+         "from packs.toy import target as toy_target\n"
          f"cfg = load_config('packs/toy/lab.yaml')\n"
          f"cfg.host_path = Path({str(host)!r})\n"
          f"cfg.workdir = Path({str(cfg.workdir)!r})\n"
+         f"toy_target.FIXTURE = Path({str(host)!r})\n"
+         "toy_target._RESOLVED = None\n"
+         f"toy_target._CFG_HOST = Path({str(host)!r})\n"
          "try:\n"
          "    check(cfg)\n"
          "except CheckFailed:\n"
@@ -181,7 +185,7 @@ def test_selection_log_is_independent_of_candidate_order():
             "by_gen": {},
         }
 
-    rule = {"metric": "pair_consistency", "pair_margin": 1, "plan_arms": ["direct"], "framing_screen": 0.0, "max_repeats": 2,
+    rule = {"metric": "pair_consistency", "significance_alpha": 0.05, "plan_arms": ["direct"], "framing_screen": 0.0, "max_repeats": 2,
             "stage0": {"oracle_min": 0.99, "bait_max": 0.3}}
     a = [{"id": "scripted:D", "price": 0.0}, {"id": "scripted:E", "price": 0.0}, {"id": "scripted:oracle", "price": 1.0}]
     b = list(reversed(a))

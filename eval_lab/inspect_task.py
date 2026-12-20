@@ -11,7 +11,7 @@ from inspect_ai.scorer import Score, Target, accuracy, grouped, metric, scorer
 from inspect_ai.solver import Generate, TaskState, solver
 
 from .binding import Binding
-from .pairs import pair_consistency
+from .pairs import pair_report
 from .safety import slug
 
 
@@ -50,7 +50,8 @@ def pair_consistency_metric():
             md = s.score.metadata or {}
             correct = bool(md.get("correct")) if "correct" in md else bool(s.score.as_float() if hasattr(s.score, "as_float") else s.score.value)
             results.append({"item": item.get("id") or s.sample_id, "correct": correct, "answer": md.get("answer")})
-        value = pair_consistency(items, results)
+        report = pair_report(items, results)
+        value = report["pair_consistency"]
         return 0.0 if value is None else value
     return compute
 
@@ -61,19 +62,28 @@ def host_solver(binding: Binding, agent_spec: str, arm: str, settings: dict, on_
         async def solve(state: TaskState, generate: Generate) -> TaskState:
             case = state.metadata["item"]
             agent = binding.make_agent(agent_spec)
+            from .providers import apply_sampling
+            apply_sampling(agent, settings)
             plan = binding.load_plan(arm)
             result = binding.run_case(case, agent=agent, plan=plan, settings=settings)
             output = result.get("output") or result
             extra = result.get("extra") or {}
             graded = binding.grade(case, output, extra)
+            usage = dict(result.get("usage") or {})
+            usage.setdefault("temperature", settings.get("temperature"))
+            usage.setdefault("seed", settings.get("seed"))
+            usage.setdefault("served_model", agent_spec)
+            usage.setdefault("seed_sent", False)
             row = {
                 "item": case["id"],
                 "pair": case.get("pair"),
                 "gen": case.get("gen"),
                 "variant": case.get("variant"),
-                "matter": case.get("matter"),
+                "matter": case.get("matter") or case.get("group"),
+                "relation": case.get("relation"),
+                "failure_tag": case.get("failure_tag") or graded.get("tag"),
                 **graded,
-                "usage": result.get("usage") or {},
+                "usage": usage,
                 "output": output,
                 "extra": extra,
             }
