@@ -55,6 +55,10 @@ def resolve_host() -> tuple[Path, str]:
             append_sys_path(path)
             _RESOLVED = (path.resolve(), "host")
             return _RESOLVED
+        if (path / "toyagent").exists():
+            append_sys_path(path)
+            _RESOLVED = (path.resolve(), "fixture")
+            return _RESOLVED
     if (FIXTURE / "toyagent").exists():
         warnings.warn(
             "toy-agent-eval checkout not found; using the bundled fixture at "
