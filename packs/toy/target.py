@@ -7,25 +7,73 @@ The host publishes:
 
 It does not ship a grader. This pack grades result["answer"] against case["expected"]
 and treats relation=preserve as a hold pair.
+
+Host resolution order:
+  1. TOY_AGENT_PATH if set
+  2. lab.yaml host.path (via bind_config)
+  3. sibling checkout ../toy-agent-eval
+  4. bundled fixture examples/toy-agent, with a warning
 """
 from __future__ import annotations
 
 import os
-import sys
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
 
-HOST = Path(os.environ.get("TOY_AGENT_PATH") or "/agent/repos/toy-agent-eval")
+from eval_lab.safety import append_sys_path
+
+_CFG_HOST: Path | None = None
+_RESOLVED: tuple[Path, str] | None = None
+FIXTURE = Path(__file__).resolve().parents[2] / "examples" / "toy-agent"
+TOY_SCRIPTED = {"oracle", "bait", "partial", "flawed"}
+
+
+def bind_config(cfg) -> None:
+    global _CFG_HOST, _RESOLVED
+    _CFG_HOST = Path(cfg.host_path) if getattr(cfg, "host_path", None) else None
+    _RESOLVED = None
+
+
+def _candidates() -> list[Path]:
+    out: list[Path] = []
+    env = os.environ.get("TOY_AGENT_PATH")
+    if env:
+        out.append(Path(env))
+    if _CFG_HOST is not None:
+        out.append(_CFG_HOST)
+    out.append(Path(__file__).resolve().parents[2].parent / "toy-agent-eval")
+    return out
+
+
+def resolve_host() -> tuple[Path, str]:
+    global _RESOLVED
+    if _RESOLVED is not None:
+        return _RESOLVED
+    for path in _candidates():
+        if (path / "toy_agent").exists():
+            append_sys_path(path)
+            _RESOLVED = (path.resolve(), "host")
+            return _RESOLVED
+    if (FIXTURE / "toyagent").exists():
+        warnings.warn(
+            "toy-agent-eval checkout not found; using the bundled fixture at "
+            f"{FIXTURE}. Set TOY_AGENT_PATH or lab.yaml host.path to the real host.",
+            stacklevel=2,
+        )
+        append_sys_path(FIXTURE)
+        _RESOLVED = (FIXTURE.resolve(), "fixture")
+        return _RESOLVED
+    raise FileNotFoundError("toy host not found and bundled fixture is missing")
+
+
+def host_info() -> dict:
+    path, kind = resolve_host()
+    return {"path": str(path), "kind": kind}
 
 
 def _ensure_host() -> Path:
-    path = Path(os.environ.get("TOY_AGENT_PATH") or HOST)
-    if not (path / "toy_agent").exists():
-        fixture = Path(__file__).resolve().parents[2] / "examples" / "toy-agent"
-        if (fixture / "toyagent").exists() and not (path / "toy_agent").exists():
-            path = fixture
-    if str(path) not in sys.path:
-        sys.path.insert(0, str(path))
+    path, _kind = resolve_host()
     return path
 
 
@@ -38,6 +86,11 @@ def _provider_spec(agent) -> str:
 
 
 def make_agent(spec: str):
+    kind, _, mode = spec.partition(":")
+    if kind == "scripted":
+        mode = mode or "oracle"
+        if mode not in TOY_SCRIPTED:
+            raise ValueError(f"unknown scripted mode {mode!r}; use oracle, bait, partial, or flawed")
     return SimpleNamespace(spec=spec, name=spec.replace(":", "/"))
 
 

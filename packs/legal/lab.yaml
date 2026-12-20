@@ -26,6 +26,9 @@ metrics:
   headline: pair_consistency
 compare:
   plan_arms: [fixed_plan]
+  stage0:
+    oracle_min: 0.99
+    bait_max: 0.50
   rule:
     metric: pair_consistency
     pick: cheapest_not_clearly_worse

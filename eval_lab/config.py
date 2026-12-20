@@ -10,12 +10,28 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 ENV_REF = re.compile(r"\$\{([A-Z0-9_]+)(?::-([^}]*))?\}")
+# Only host-path variables may be interpolated. Secrets must never land in
+# config values, Inspect log names, or recorded paths.
+ALLOWED_ENV = {"LEGAL_EVAL_PATH", "TOY_AGENT_PATH"}
+SECRET_SUFFIXES = ("_KEY", "_TOKEN", "_SECRET", "_PASSWORD")
+
+
+def _allowed_env(name: str) -> bool:
+    if name.endswith(SECRET_SUFFIXES):
+        return False
+    return name in ALLOWED_ENV or name.endswith("_PATH")
 
 
 def expand(value: Any) -> Any:
     if isinstance(value, str):
         def repl(m: re.Match[str]) -> str:
-            return os.environ.get(m.group(1), m.group(2) if m.group(2) is not None else "")
+            name = m.group(1)
+            if not _allowed_env(name):
+                raise ValueError(
+                    f"refusing to expand ${{{name}}} in lab.yaml: only host path "
+                    "variables such as LEGAL_EVAL_PATH and TOY_AGENT_PATH are allowed"
+                )
+            return os.environ.get(name, m.group(2) if m.group(2) is not None else "")
         return ENV_REF.sub(repl, value)
     if isinstance(value, list):
         return [expand(v) for v in value]
@@ -69,9 +85,7 @@ class LabConfig:
         self.ui = data.get("ui") or {}
         self.seed = int(data.get("seed", 0))
         work = data.get("workdir") or ".lab"
-        self.workdir = resolve_path(ROOT, work) if not Path(work).is_absolute() else Path(work)
-        if self.workdir is None:
-            self.workdir = ROOT / ".lab"
+        self.workdir = _resolve_workdir(path, work)
 
     @property
     def runs_dir(self) -> Path:
@@ -88,6 +102,25 @@ class LabConfig:
     @property
     def inspect_log_dir(self) -> Path:
         return self.workdir / "inspect"
+
+
+def _installed_in_site_packages() -> bool:
+    parts = set(ROOT.parts)
+    return "site-packages" in parts or "dist-packages" in parts
+
+
+def _resolve_workdir(config_path: Path, work: str) -> Path:
+    """Relative workdir stays at the checkout root so any cwd shares .lab.
+
+    A non-editable install would otherwise write into site-packages, so in that
+    case the workdir is resolved next to the config file.
+    """
+    p = Path(work)
+    if p.is_absolute():
+        return p
+    if _installed_in_site_packages():
+        return (config_path.parent / p).resolve()
+    return (ROOT / p).resolve()
 
 
 def load_config(path: str | Path | None = None) -> LabConfig:

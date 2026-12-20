@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import json
-import sys
 from pathlib import Path
 
 from .check import CheckFailed, check
@@ -11,6 +9,7 @@ from .compare import compare
 from .config import load_config
 from .dotenv import load_dotenv
 from .init_cmd import init_host
+from .safety import validate_arm
 from .serve import serve
 
 
@@ -29,16 +28,19 @@ def main(argv: list[str] | None = None) -> int:
     p_cmp.add_argument("--items", default="*")
     p_cmp.add_argument("--limit", type=int)
     p_cmp.add_argument("--arms", nargs="*")
+    p_cmp.add_argument("--no-cache", action="store_true", help="ignore the result cache")
 
     p_chk = sub.add_parser("check", help="run the pinned config and fail on a score drop")
     p_chk.add_argument("--items", default="*")
     p_chk.add_argument("--limit", type=int)
+    p_chk.add_argument("--cache", action="store_true", help="allow the result cache; check refreshes by default")
 
     p_run = sub.add_parser("run", help="run one agent and arm")
     p_run.add_argument("--agent", required=True)
     p_run.add_argument("--arm", default="direct")
     p_run.add_argument("--items", default="*")
     p_run.add_argument("--limit", type=int)
+    p_run.add_argument("--no-cache", action="store_true", help="ignore the result cache")
 
     p_srv = sub.add_parser("serve", help="local Observe / Compare UI")
     p_srv.add_argument("--port", type=int, default=8766)
@@ -46,6 +48,14 @@ def main(argv: list[str] | None = None) -> int:
 
     args = ap.parse_args(argv)
 
+    try:
+        return _dispatch(args)
+    except ValueError as exc:
+        print(exc)
+        return 2
+
+
+def _dispatch(args) -> int:
     if args.cmd == "init":
         dest = init_host(Path(args.host), Path(args.out) if args.out else None)
         print(dest)
@@ -54,7 +64,8 @@ def main(argv: list[str] | None = None) -> int:
     cfg = load_config(args.config)
 
     if args.cmd == "compare":
-        record = compare(cfg, offline=args.offline, items=args.items, limit=args.limit, arms=args.arms)
+        arms = [validate_arm(a) for a in args.arms] if args.arms else None
+        record = compare(cfg, offline=args.offline, items=args.items, limit=args.limit, arms=arms, use_cache=not args.no_cache)
         pick = record["pick"]
         print(f"picked {pick['agent']} / {pick['arm']} ({pick['outcome']})")
         print(f"pinned {cfg.pinned_path}")
@@ -62,7 +73,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "check":
         try:
-            record = check(cfg, items=args.items, limit=args.limit)
+            record = check(cfg, items=args.items, limit=args.limit, use_cache=args.cache)
         except CheckFailed as e:
             print(f"check failed: {e}")
             return 1
@@ -74,7 +85,10 @@ def main(argv: list[str] | None = None) -> int:
         from .run import filter_cases, run_arm
         binding = Binding(cfg)
         cases = filter_cases(binding.load_cases(), args.items, args.limit, cfg.dataset.get("split"))
-        summary = run_arm(cfg, binding, agent_spec=args.agent, arm=args.arm, cases=cases)
+        summary = run_arm(
+            cfg, binding, agent_spec=args.agent, arm=validate_arm(args.arm), cases=cases,
+            use_cache=not args.no_cache,
+        )
         twin = summary.get("pair_consistency")
         twin_s = "n/a" if twin is None else f"{twin:.0%}"
         print(f"{summary['run_id']}: accuracy {summary['accuracy']:.0%}, pair consistency {twin_s}")

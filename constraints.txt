@@ -1,0 +1,4 @@
+# Direct dependency pins for repeatable installs. See pyproject.toml.
+inspect-ai==0.3.298
+pyyaml==6.0.1
+pytest==9.2.0

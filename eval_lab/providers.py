@@ -8,14 +8,17 @@ from __future__ import annotations
 import json
 import os
 import re
-import time
 import urllib.error
 import urllib.request
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 from .dotenv import load_dotenv
 
 HttpFn = Callable[[str, bytes, dict[str, str], int], dict]
+
+SECRET_ENV = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OLLAMA_API_KEY")
+LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
 
 def parse_json(text: str) -> dict:
@@ -25,10 +28,15 @@ def parse_json(text: str) -> dict:
     return json.loads(m.group(0))
 
 
-def default_http(url: str, body: bytes, headers: dict[str, str], timeout: int) -> dict:
-    req = urllib.request.Request(url, body, headers)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.load(r)
+def redact_secrets(text: str) -> str:
+    out = text or ""
+    for name in SECRET_ENV:
+        value = os.environ.get(name)
+        if value:
+            out = out.replace(value, "[redacted]")
+    out = re.sub(r"(?i)(bearer\s+)[A-Za-z0-9._\-]+", r"\1[redacted]", out)
+    out = re.sub(r"(?i)(x-api-key[\"']?\s*[:=]\s*[\"']?)[^\s\"']+", r"\1[redacted]", out)
+    return out
 
 
 class ProviderError(RuntimeError):
@@ -37,6 +45,43 @@ class ProviderError(RuntimeError):
 
 class MissingKey(ProviderError):
     pass
+
+
+def require_safe_base_url(url: str) -> str:
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme == "https":
+        return url
+    if parsed.scheme == "http" and host in LOOPBACK:
+        return url
+    raise ProviderError(f"refusing non-HTTPS provider URL {url!r}; loopback HTTP is allowed for local mocks")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            f"refusing redirect to {newurl}",
+            headers,
+            fp,
+        )
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def default_http(url: str, body: bytes, headers: dict[str, str], timeout: int) -> dict:
+    require_safe_base_url(url)
+    req = urllib.request.Request(url, body, headers)
+    try:
+        with _OPENER.open(req, timeout=timeout) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as exc:
+        # Do not copy the upstream body: a proxy may echo Authorization headers.
+        raise ProviderError(f"HTTP {exc.code} from {urlparse(url).netloc}") from None
+    except urllib.error.URLError as exc:
+        raise ProviderError(f"request to {urlparse(url).netloc} failed: {redact_secrets(str(exc.reason))}") from None
 
 
 def _require(env: str) -> str:
@@ -83,7 +128,7 @@ class OpenAIProvider(BaseProvider):
         self.model = model
         self.name = f"openai/{model}"
         self.http = http or default_http
-        self.base_url = base_url.rstrip("/")
+        self.base_url = require_safe_base_url(base_url.rstrip("/"))
         self.key = _require("OPENAI_API_KEY")
 
     def complete(self, system: str, user: str, item: dict | None = None, stage: str = "answer") -> tuple[str, dict]:
@@ -166,7 +211,7 @@ class OllamaProvider(BaseProvider):
         self.model = model
         self.name = f"ollama/{model}"
         self.http = http or default_http
-        self.host = host.rstrip("/")
+        self.host = require_safe_base_url(host.rstrip("/"))
 
     def complete(self, system: str, user: str, item: dict | None = None, stage: str = "answer") -> tuple[str, dict]:
         body = json.dumps({

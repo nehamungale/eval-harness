@@ -8,19 +8,27 @@ The harness does not rebuild the system under test. Inspect AI runs the samples;
 
 Python 3.10 or newer.
 
+These repositories are private. An anonymous `git clone` fails without GitHub credentials. Use the GitHub CLI or SSH:
+
 ```bash
-git clone https://github.com/nehamungale/eval-harness.git
+gh repo clone nehamungale/eval-harness
 cd eval-harness
 python3 -m pip install -e ".[dev]"
-git clone https://github.com/nehamungale/legal-eval.git ../legal-eval
+gh repo clone nehamungale/legal-eval ../legal-eval
 export LEGAL_EVAL_PATH="$PWD/../legal-eval"
 ```
+
+SSH equivalent: `git clone git@github.com:nehamungale/eval-harness.git`.
+
+Direct dependencies are pinned in `pyproject.toml` (`inspect-ai==0.3.298`, `pyyaml==6.0.1`). `constraints.txt` repeats those pins.
 
 Copy `.env.example` to `.env` only when you have keys. Keys are read from the environment or `.env` and are never committed. This v1 is meant to run end to end with the scripted oracle and bait agents; live model calls are not required.
 
 ```bash
 python3 -m pytest -q
 ```
+
+Legal pack tests skip with a clear message when the private `legal-eval` checkout is missing. Toy tests use `toy-agent-eval` when it is available and otherwise the bundled fixture.
 
 ## Commands
 
@@ -35,8 +43,9 @@ python3 -m eval_lab --config packs/legal/lab.yaml compare --offline --items 'M01
 # CI gate: run only the pinned config; fail if pair consistency drops
 python3 -m eval_lab --config packs/legal/lab.yaml check --items 'M01-*'
 
-# Toy host (fixture until toy-agent-eval publishes the protocol)
-export TOY_AGENT_PATH=/path/to/toy-agent-eval
+# Toy host
+gh repo clone nehamungale/toy-agent-eval ../toy-agent-eval
+export TOY_AGENT_PATH="$PWD/../toy-agent-eval"
 python3 -m eval_lab --config packs/toy/lab.yaml compare --offline
 python3 -m eval_lab --config packs/toy/lab.yaml check
 
@@ -47,9 +56,11 @@ python3 -m eval_lab init ../legal-eval
 ./lab.sh                  # http://127.0.0.1:8766
 ```
 
-`lab compare` writes `.lab/<host>/selection.json` and `.lab/<host>/pinned.yaml`. `lab check` reads the pin.
+`lab compare` writes `.lab/<host>/selection.json` and `.lab/<host>/pinned.yaml`. `lab check` reads the pin, refreshes results (pass `--cache` to reuse the result cache), and fails if the metric is below the threshold, below the previous check, or below the pinned baseline.
 
-Live candidates, when keys exist, are listed in `packs/legal/lab.yaml`: a top and a cheap model each from Claude, Gemini and GPT, plus an Ollama model. GPT uses a direct OpenAI adapter (`OPENAI_API_KEY`). Ranking runs omit the ungraded reasoning field. Results are cached by a hash of model, prompt, settings and plan.
+Live candidates, when keys exist, are listed in `packs/legal/lab.yaml`: a top and a cheap model each from Claude, Gemini and GPT, plus an Ollama model. GPT uses a direct OpenAI adapter (`OPENAI_API_KEY`). Ranking runs omit the ungraded reasoning field. Results are cached by a hash of model, prompt, settings, plan, full case record, dataset, host tree, grader source and harness version. Pass `--no-cache` to `run` or `compare` to recompute.
+
+A relative `workdir` is resolved from the repository root so runs from any cwd share `.lab`. If the package is installed into `site-packages`, a relative workdir is resolved next to the config file instead.
 
 ## Binding a host
 
@@ -69,7 +80,7 @@ Each case needs `id`, `question` or `input`, `expected`, and for pairs `pair`, `
 
 ### Toy host binding
 
-`toy-agent-eval` was empty on `main` when this harness started. Its in-progress branch `cursor/toy-support-triage-agent-e8a1` later published:
+`toy-agent-eval` publishes:
 
 - `toy_agent.load_cases()`
 - `toy_agent.run_case(case, provider=...)`
@@ -77,7 +88,7 @@ Each case needs `id`, `question` or `input`, `expected`, and for pairs `pair`, `
 - cases with `pair`, `variant`, `relation` (`flip` or `preserve`), `edit`, `ticket`, `expected`, `bait`
 - scripted providers `scripted:oracle` and `scripted:flawed` (`scripted:bait` is treated as flawed)
 
-The host has no grader. `packs.toy.target` calls those functions and grades `answer` against `expected`. `packs/toy/lab.yaml` points at `TOY_AGENT_PATH` (default `/agent/repos/toy-agent-eval`). If that checkout is missing, the adapter falls back to `examples/toy-agent`, which implements the earlier assumed protocol (`load_cases`, `run_case(case, agent=, plan=, settings=)`, `grade`).
+The host has no grader. `packs.toy.target` calls those functions and grades `answer` against `expected`. Host resolution order is: `TOY_AGENT_PATH`, then `lab.yaml` `host.path`, then a sibling `../toy-agent-eval` checkout, then the bundled `examples/toy-agent` fixture. Falling back to the fixture prints a warning. The run summary records the resolved host path and whether the real host or the fixture was used.
 
 ## Selection rule
 
@@ -89,17 +100,20 @@ Schedule:
 2. Stage 1: every candidate, direct arm, adaptive repeats
 3. Stage 2: finalists only, plan arms, framing screen first on `fixed_plan`
 
-Every drop is logged with reason, paired evidence and tokens spent so far.
+Every drop is logged with reason, paired evidence and tokens spent so far. Stage 0 thresholds live in `lab.yaml` under `compare.stage0` (`oracle_min`, `bait_max`).
 
 ## UI
 
-`./lab.sh` serves Observe (runs, scores, regressions), Compare, and How it was picked (funnel, head-to-head grid, scores by trap kind, spend vs running everything). The server binds `127.0.0.1` only.
+`./lab.sh` serves Observe (runs, scores, regressions), Compare, and How it was picked (funnel, head-to-head grid, scores by trap kind, spend vs running everything). The server binds `127.0.0.1` only, rejects unexpected `Host` headers, and serves summary fields rather than per-item model outputs.
 
 ## Security and reproducibility
 
 - Never commit `.env` or API keys
 - Local servers bind `127.0.0.1`
-- Each run records seed, plan hash, config path, and versions of the harness, Inspect AI and Python
+- `lab.yaml` and host repositories are trusted code: the harness imports the configured adapter and puts the host on `sys.path`. Do not run a `lab.yaml` or host checkout you do not trust. Host paths are appended to `sys.path` so they cannot shadow the standard library.
+- `${VAR}` expansion in `lab.yaml` is limited to host path variables such as `LEGAL_EVAL_PATH` and `TOY_AGENT_PATH`. Names ending in `_KEY`, `_TOKEN`, `_SECRET` or `_PASSWORD` are never expanded.
+- Provider HTTP calls refuse redirects and do not copy upstream error bodies into exception text.
+- Each run records seed, plan hash, config path and hash, dataset hash, resolved host, git commit and dirty state for the harness and host, and versions of the harness, Inspect AI and Python
 
 ## Layout
 

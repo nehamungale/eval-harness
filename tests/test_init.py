@@ -1,10 +1,14 @@
-from pathlib import Path
+import pytest
 
+from eval_lab.hosts import LEGAL_MISSING, find_legal_eval
 from eval_lab.init_cmd import find_entrypoints, init_host
+from pathlib import Path
 
 
 def test_init_drafts_legal_eval(tmp_path):
-    host = Path("/agent/repos/legal-eval")
+    host = find_legal_eval()
+    if host is None:
+        pytest.skip(LEGAL_MISSING)
     entries = find_entrypoints(host)
     names = {e.get("function") for e in entries}
     assert "grade" in names or "run" in names

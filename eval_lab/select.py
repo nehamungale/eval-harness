@@ -176,12 +176,17 @@ def run_selection(
     run_fn: Callable[[str, str, dict], dict],
     log_path: Path | None = None,
     offline: bool = False,
+    provenance: dict | None = None,
 ) -> dict:
     slog = SelectionLog()
     funnel = {"stage0": [], "stage1": [], "stage2": [], "drops": []}
     arms_plan = rule.get("plan_arms") or ["fixed_plan"]
     min_frame = float(rule.get("framing_screen", 0.0))
     pair_margin = int(rule.get("pair_margin", 2))
+    candidates = sorted(candidates, key=lambda c: c["id"])
+    stage0_rule = dict(rule.get("stage0") or {})
+    oracle_min = float(stage0_rule.get("oracle_min", 0.99))
+    bait_max = float(stage0_rule.get("bait_max", 0.2))
 
     # Stage 0: free scripted checks
     stage0 = {}
@@ -191,12 +196,17 @@ def run_selection(
         stage0[spec] = summary
         funnel["stage0"].append({"agent": spec, "pair_consistency": summary.get("pair_consistency"), "kept": True})
         slog.add(stage=0, agent=spec, decision="ran", reason="pipeline check")
-    oracle_ok = (stage0["scripted:oracle"].get("pair_consistency") or 0) >= 0.99
-    bait_ok = (stage0["scripted:bait"].get("pair_consistency") or 1) <= 0.2
+    oracle_score = stage0["scripted:oracle"].get("pair_consistency") or 0
+    bait_score = stage0["scripted:bait"].get("pair_consistency")
+    if bait_score is None:
+        bait_score = 1
+    oracle_ok = oracle_score >= oracle_min
+    bait_ok = bait_score <= bait_max
+    evidence = {"oracle": oracle_score, "bait": bait_score, "oracle_min": oracle_min, "bait_max": bait_max}
     if not oracle_ok or not bait_ok:
-        slog.add(stage=0, decision="fail", reason="oracle/bait pipeline check failed",
-                 evidence={"oracle": stage0["scripted:oracle"].get("pair_consistency"),
-                           "bait": stage0["scripted:bait"].get("pair_consistency")})
+        slog.add(stage=0, decision="fail", reason="oracle/bait pipeline check failed", evidence=evidence)
+    else:
+        slog.add(stage=0, decision="pass", reason="oracle/bait pipeline check passed", evidence=evidence)
 
     # Stage 1: every candidate, direct, once (adaptive repeats)
     stage1 = []
@@ -212,7 +222,8 @@ def run_selection(
         slog.add(stage=1, agent=spec, decision="ran", reason="direct arm",
                  evidence={"pair_consistency": summary.get("pair_consistency"), "repeats": summary.get("repeats")})
 
-    best = max(stage1, key=lambda r: r.get("pair_consistency") or 0)
+    stage1.sort(key=lambda r: r["agent"])
+    best = sorted(stage1, key=lambda r: (-(r.get("pair_consistency") or 0), r["agent"]))[0]
     finalists = []
     for row in stage1:
         worse, ev = clearly_worse(row, best, pair_margin)
@@ -251,6 +262,10 @@ def run_selection(
         funnel["stage2"].append({"agent": spec, "pair_consistency": chosen.get("pair_consistency"), "kept": True, "screen": why})
         slog.add(stage=2, agent=spec, decision="keep", reason=why)
 
+    stage2.sort(key=lambda r: r["agent"])
+    funnel["stage1"].sort(key=lambda r: r["agent"])
+    funnel["stage2"].sort(key=lambda r: r["agent"])
+    funnel["drops"].sort(key=lambda r: (r.get("stage") or 0, r.get("agent") or ""))
     pool = stage2 or finalists
     pick = pick_winner(pool, rule)
     naive_tokens = slog.tokens  # actual spend
@@ -269,6 +284,7 @@ def run_selection(
         "stage2": [{"agent": r["agent"], "arm": r.get("arm"), "pair_consistency": r.get("pair_consistency")} for r in stage2],
         "funnel": funnel,
         "head_to_head": _grid(stage1),
+        **(provenance or {}),
         "pick": {
             "agent": pick["winner"]["agent"],
             "arm": pick["winner"].get("arm") or "direct",
@@ -290,8 +306,10 @@ def run_selection(
 
 
 def _grid(stage1: list[dict]) -> list[dict]:
+    ordered = sorted(stage1, key=lambda r: r["agent"])
     grid = []
-    for i, a in enumerate(stage1):
-        for b in stage1[i + 1:]:
-            grid.append(paired_evidence(a, b))
+    for i, a in enumerate(ordered):
+        for b in ordered[i + 1:]:
+            left, right = (a, b) if a["agent"] <= b["agent"] else (b, a)
+            grid.append(paired_evidence(left, right))
     return grid

@@ -6,7 +6,9 @@ import json
 import platform
 import sys
 import time
+import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 from inspect_ai import eval as inspect_eval
 
@@ -17,6 +19,16 @@ from .config import LabConfig
 from .inspect_task import make_task
 from .log import EventLog, write_json
 from .pairs import group_pairs, pair_consistency, pair_success
+from .provenance import (
+    case_hash,
+    dataset_hash,
+    display_path,
+    file_sha256,
+    git_info,
+    host_fingerprint,
+    module_hash,
+)
+from .safety import contained_path, slug, validate_arm
 
 
 def plan_hash(plan: dict) -> str:
@@ -52,6 +64,41 @@ def filter_cases(cases: list[dict], pattern: str | None, limit: int | None, spli
     return out
 
 
+def make_run_id(agent_spec: str, arm: str) -> str:
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+    return f"{stamp}-{slug(agent_spec)}-{slug(arm)}-{uuid.uuid4().hex[:8]}"
+
+
+def _cache_extra(case: dict, arm: str, fingerprints: dict) -> dict:
+    return {
+        "item": case["id"],
+        "arm": arm,
+        "case": case_hash(case),
+        "dataset": fingerprints["dataset"],
+        "host": fingerprints["host"],
+        "grader": fingerprints["grader"],
+        "harness": fingerprints["harness"],
+    }
+
+
+def collect_fingerprints(cfg: LabConfig, binding: Binding, cases: list[dict]) -> dict:
+    host = binding.host_info()
+    host_path = host.get("path") or (str(cfg.host_path) if cfg.host_path else None)
+    adapter = binding.adapter
+    return {
+        "dataset": dataset_hash(cases),
+        "host": host_fingerprint(host_path).get("tree_hash") or host_fingerprint(host_path).get("commit"),
+        "host_info": host,
+        "grader": module_hash(adapter) if adapter is not None else None,
+        "harness": __version__,
+        "config": file_sha256(cfg.path),
+        "git": {
+            "harness": git_info(Path(__file__).resolve().parent.parent),
+            "host": git_info(host_path),
+        },
+    }
+
+
 def run_arm(
     cfg: LabConfig,
     binding: Binding,
@@ -62,7 +109,9 @@ def run_arm(
     settings: dict | None = None,
     use_inspect: bool = True,
     cache: ResultCache | None = None,
+    use_cache: bool = True,
 ) -> dict:
+    arm = validate_arm(arm)
     settings = dict(settings or {})
     settings.setdefault("seed", cfg.seed)
     settings.setdefault("include_reasoning", False if settings.get("ranking") else True)
@@ -70,10 +119,23 @@ def run_arm(
     plan = binding.load_plan(arm)
     phash = plan_hash(plan)
     cases = group_by_matter(cases)
+    fingerprints = collect_fingerprints(cfg, binding, cases)
     cache = cache or ResultCache(cfg.cache_dir)
-    run_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + f"-{agent_spec.replace(':', '_').replace('/', '_')}-{arm}"
+    run_id = make_run_id(agent_spec, arm)
     cfg.runs_dir.mkdir(parents=True, exist_ok=True)
-    log = EventLog(cfg.runs_dir / f"{run_id}.jsonl")
+    log_path = contained_path(cfg.runs_dir / f"{run_id}.jsonl", cfg.runs_dir)
+    summary_path = contained_path(cfg.runs_dir / f"{run_id}.summary.json", cfg.runs_dir)
+    log = EventLog(log_path)
+    host_info = fingerprints["host_info"]
+    provenance = {
+        "config": display_path(cfg.path),
+        "config_hash": fingerprints["config"],
+        "dataset_hash": fingerprints["dataset"],
+        "host": host_info.get("path"),
+        "host_kind": host_info.get("kind"),
+        "git": fingerprints["git"],
+        "grader_hash": fingerprints["grader"],
+    }
     log(
         "run_start",
         run=run_id,
@@ -85,23 +147,19 @@ def run_arm(
         seed=settings.get("seed"),
         settings=settings,
         versions=versions(),
-        config=str(cfg.path),
-        host=str(cfg.host_path) if cfg.host_path else None,
+        **provenance,
     )
 
-    collected: dict[str, dict] = {}
     tokens_in = tokens_out = 0
     t0 = time.time()
 
-    def execute_case(case: dict) -> dict:
-        nonlocal tokens_in, tokens_out
+    def key_for(case: dict) -> str:
         parts = binding.prompt_parts(case, include_reasoning=bool(settings.get("include_reasoning")))
         prompt = json.dumps(parts, sort_keys=True, default=str)
-        key = cache_key(agent_spec, prompt, settings, phash, extra={"item": case["id"], "arm": arm})
-        cached = cache.get(key)
-        if cached:
-            log("cache_hit", item=case["id"], key=key[:12])
-            return cached
+        return cache_key(agent_spec, prompt, settings, phash, extra=_cache_extra(case, arm, fingerprints))
+
+    def compute_case(case: dict) -> dict:
+        nonlocal tokens_in, tokens_out
         agent = binding.make_agent(agent_spec)
         result = binding.run_case(case, agent=agent, plan=plan, settings=settings)
         output = result.get("output") or {}
@@ -120,25 +178,28 @@ def run_arm(
             "usage": usage,
             "output": output,
         }
-        cache.set(key, row)
+        if use_cache:
+            cache.set(key_for(case), row)
         log("item_end", **{k: v for k, v in row.items() if k != "output"})
         return row
 
+    pre_cached: set[str] = set()
+    if use_cache:
+        for case in cases:
+            if cache.get(key_for(case)) is not None:
+                pre_cached.add(case["id"])
+
     if use_inspect:
         def on_result(row: dict) -> None:
+            if not use_cache:
+                return
             case_id = row["item"]
             case = next(c for c in cases if c["id"] == case_id)
-            parts = binding.prompt_parts(case, include_reasoning=bool(settings.get("include_reasoning")))
-            prompt = json.dumps(parts, sort_keys=True, default=str)
-            key = cache_key(agent_spec, prompt, settings, phash, extra={"item": case["id"], "arm": arm})
-            cache.set(key, row)
+            cache.set(key_for(case), row)
 
         missing = []
         for case in cases:
-            parts = binding.prompt_parts(case, include_reasoning=bool(settings.get("include_reasoning")))
-            prompt = json.dumps(parts, sort_keys=True, default=str)
-            key = cache_key(agent_spec, prompt, settings, phash, extra={"item": case["id"], "arm": arm})
-            if cache.get(key) is None:
+            if not use_cache or cache.get(key_for(case)) is None:
                 missing.append(case)
         if missing:
             task = make_task(binding, missing, agent_spec, arm, settings, on_result=on_result)
@@ -151,16 +212,29 @@ def run_arm(
             )
 
     results = []
+    collected: dict[str, dict] = {}
     for case in cases:
-        row = execute_case(case)
+        key = key_for(case)
+        if use_cache and case["id"] in pre_cached:
+            cached = cache.get(key)
+            if cached:
+                log("cache_hit", item=case["id"], key=key[:12])
+                row = cached
+            else:
+                row = compute_case(case)
+        elif use_cache:
+            cached = cache.get(key)
+            if cached:
+                # Freshly computed by the Inspect pass; not a cache reuse.
+                log("item_end", **{k: v for k, v in cached.items() if k != "output"})
+                row = cached
+            else:
+                row = compute_case(case)
+        else:
+            row = compute_case(case)
         collected[case["id"]] = row
         results.append(row)
-        usage = row.get("usage") or {}
-        # tokens already counted on cache miss inside execute_case; cached inspect rows still need counting once
-        if row.get("_counted"):
-            pass
 
-    # Recount tokens from results so inspect-populated cache rows are included.
     tokens_in = sum(int((r.get("usage") or {}).get("in") or 0) for r in results)
     tokens_out = sum(int((r.get("usage") or {}).get("out") or 0) for r in results)
 
@@ -195,9 +269,9 @@ def run_arm(
         "settings": settings,
         "versions": versions(),
         "results": results,
-        "config": str(cfg.path),
+        **provenance,
     }
     log("run_end", accuracy=summary["accuracy"], pair_consistency=twin, n_items=summary["n_items"])
     log.close()
-    write_json(cfg.runs_dir / f"{run_id}.summary.json", summary)
+    write_json(summary_path, summary)
     return summary

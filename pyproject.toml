@@ -9,12 +9,12 @@ description = "Plug-in eval harness: Inspect AI lab for host evals, with legal-e
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-  "inspect-ai>=0.3.200",
-  "pyyaml>=6.0",
+  "inspect-ai==0.3.298",
+  "pyyaml==6.0.1",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest==9.2.0"]
 
 [project.scripts]
 lab = "eval_lab.cli:main"
