@@ -24,7 +24,9 @@ def load_cases() -> list[dict]:
 
 
 def _oracle(case: dict):
-    return case["expected"]
+    # Keep the canned oracle answer independent of later gold-label edits so
+    # cache and check tests can mutate expected without the agent following it.
+    return case.get("oracle", case["expected"])
 
 
 def _bait(case: dict):

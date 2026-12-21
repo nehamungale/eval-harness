@@ -95,6 +95,23 @@ def _require(env: str) -> str:
 class BaseProvider:
     name = "base"
 
+    def __init__(self):
+        self.seed: int | None = None
+        self.temperature = float(os.environ.get("TEMPERATURE", 0))
+
+    def configure(self, *, seed: int | None = None, temperature: float | None = None) -> None:
+        if seed is not None:
+            self.seed = int(seed)
+        if temperature is not None:
+            self.temperature = float(temperature)
+
+    def sampling_record(self, *, seed_sent: bool) -> dict:
+        return {
+            "temperature": self.temperature,
+            "seed": self.seed,
+            "seed_sent": bool(seed_sent and self.seed is not None),
+        }
+
     def complete(self, system: str, user: str, item: dict | None = None, stage: str = "answer") -> tuple[str, dict]:
         raise NotImplementedError
 
@@ -103,6 +120,7 @@ class ScriptedProvider(BaseProvider):
     """Deterministic pipeline checks. oracle is always right; bait takes the tempting wrong answer."""
 
     def __init__(self, mode: str, host_agent: Any | None = None):
+        super().__init__()
         self.mode = mode
         self.name = f"scripted/{mode}"
         self.host_agent = host_agent
@@ -118,13 +136,15 @@ class ScriptedProvider(BaseProvider):
         else:
             answer = item.get("expected")
         out = {"answer": answer, "reasoning": f"{self.name} baseline"}
-        return json.dumps(out), {"in": 0, "out": 0}
+        usage = {"in": 0, "out": 0, "served_model": self.name, **self.sampling_record(seed_sent=False)}
+        return json.dumps(out), usage
 
 
 class OpenAIProvider(BaseProvider):
     """Direct GPT provider. legal-eval has no OpenAI adapter; this fills that gap."""
 
     def __init__(self, model: str, http: HttpFn | None = None, base_url: str = "https://api.openai.com/v1"):
+        super().__init__()
         self.model = model
         self.name = f"openai/{model}"
         self.http = http or default_http
@@ -132,12 +152,15 @@ class OpenAIProvider(BaseProvider):
         self.key = _require("OPENAI_API_KEY")
 
     def complete(self, system: str, user: str, item: dict | None = None, stage: str = "answer") -> tuple[str, dict]:
-        body = json.dumps({
+        payload = {
             "model": self.model,
-            "temperature": float(os.environ.get("TEMPERATURE", 0)),
+            "temperature": self.temperature,
             "max_tokens": int(os.environ.get("MAX_TOKENS", 1500)),
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-        }).encode()
+        }
+        if self.seed is not None:
+            payload["seed"] = int(self.seed)
+        body = json.dumps(payload).encode()
         headers = {"content-type": "application/json", "authorization": f"Bearer {self.key}"}
         data = self.http(f"{self.base_url}/chat/completions", body, headers, 180)
         choice = (data.get("choices") or [{}])[0]
@@ -149,21 +172,24 @@ class OpenAIProvider(BaseProvider):
             "out": usage.get("completion_tokens", 0),
             "cached": cached,
             "served_model": data.get("model", self.model),
+            **self.sampling_record(seed_sent=True),
         }
 
 
 class AnthropicProvider(BaseProvider):
     def __init__(self, model: str, http: HttpFn | None = None):
+        super().__init__()
         self.model = model
         self.name = f"anthropic/{model}"
         self.http = http or default_http
         self.key = _require("ANTHROPIC_API_KEY")
 
     def complete(self, system: str, user: str, item: dict | None = None, stage: str = "answer") -> tuple[str, dict]:
+        # Anthropic Messages does not take a seed; temperature is sent and recorded.
         body = json.dumps({
             "model": self.model,
             "max_tokens": 1500,
-            "temperature": float(os.environ.get("TEMPERATURE", 0)),
+            "temperature": self.temperature,
             "system": system,
             "messages": [{"role": "user", "content": user}],
         }).encode()
@@ -179,11 +205,14 @@ class AnthropicProvider(BaseProvider):
             "in": usage.get("input_tokens", 0),
             "out": usage.get("output_tokens", 0),
             "cached": usage.get("cache_read_input_tokens", 0),
+            "served_model": data.get("model", self.model),
+            **self.sampling_record(seed_sent=False),
         }
 
 
 class GeminiProvider(BaseProvider):
     def __init__(self, model: str, http: HttpFn | None = None):
+        super().__init__()
         self.model = model
         self.name = f"gemini/{model}"
         self.http = http or default_http
@@ -193,35 +222,53 @@ class GeminiProvider(BaseProvider):
         url = (
             "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
         )
-        body = json.dumps({
+        payload = {
             "model": self.model,
-            "temperature": float(os.environ.get("TEMPERATURE", 0)),
+            "temperature": self.temperature,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-        }).encode()
+        }
+        if self.seed is not None:
+            payload["seed"] = int(self.seed)
+        body = json.dumps(payload).encode()
         headers = {"content-type": "application/json", "authorization": f"Bearer {self.key}"}
         data = self.http(url, body, headers, 180)
         choice = (data.get("choices") or [{}])[0]
         text = ((choice.get("message") or {}).get("content")) or ""
         usage = data.get("usage") or {}
-        return text, {"in": usage.get("prompt_tokens", 0), "out": usage.get("completion_tokens", 0)}
+        return text, {
+            "in": usage.get("prompt_tokens", 0),
+            "out": usage.get("completion_tokens", 0),
+            "served_model": data.get("model", self.model),
+            **self.sampling_record(seed_sent=True),
+        }
 
 
 class OllamaProvider(BaseProvider):
     def __init__(self, model: str, http: HttpFn | None = None, host: str = "http://127.0.0.1:11434"):
+        super().__init__()
         self.model = model
         self.name = f"ollama/{model}"
         self.http = http or default_http
         self.host = require_safe_base_url(host.rstrip("/"))
 
     def complete(self, system: str, user: str, item: dict | None = None, stage: str = "answer") -> tuple[str, dict]:
+        options: dict[str, Any] = {"temperature": self.temperature}
+        if self.seed is not None:
+            options["seed"] = int(self.seed)
         body = json.dumps({
             "model": self.model,
             "stream": False,
+            "options": options,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         }).encode()
         data = self.http(f"{self.host}/api/chat", body, {"content-type": "application/json"}, 600)
         text = re.sub(r"<think>.*?</think>", "", (data.get("message") or {}).get("content") or "", flags=re.S)
-        return text, {"in": data.get("prompt_eval_count", 0), "out": data.get("eval_count", 0)}
+        return text, {
+            "in": data.get("prompt_eval_count", 0),
+            "out": data.get("eval_count", 0),
+            "served_model": data.get("model", self.model),
+            **self.sampling_record(seed_sent=True),
+        }
 
 
 class BatchClient:
@@ -275,6 +322,21 @@ def make_provider(spec: str, http: HttpFn | None = None, host_agent: Any | None 
     if kind == "ollama":
         return OllamaProvider(model or "qwen3:8b", http=http)
     raise ValueError(f"unknown provider {spec}")
+
+
+def apply_sampling(agent, settings: dict) -> None:
+    """Push seed and temperature onto the provider when the agent exposes them."""
+    seed = settings.get("seed")
+    temperature = settings.get("temperature")
+    targets = [agent, getattr(agent, "provider", None), getattr(agent, "host_agent", None)]
+    seen: set[int] = set()
+    for target in targets:
+        if target is None or id(target) in seen:
+            continue
+        seen.add(id(target))
+        configure = getattr(target, "configure", None)
+        if callable(configure):
+            configure(seed=seed, temperature=temperature)
 
 
 def inspect_model_id(spec: str) -> str | None:

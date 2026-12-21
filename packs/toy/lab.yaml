@@ -25,7 +25,9 @@ compare:
   rule:
     metric: pair_consistency
     pick: cheapest_not_clearly_worse
-    pair_margin: 1
+    significance_alpha: 0.05
+    # Toy cases have no framing node. 0.0 disables the screen; a positive
+    # value would fall back to pair consistency, which Stage 1 already used.
     framing_screen: 0.0
     max_repeats: 2
   offline_candidates:
@@ -34,4 +36,3 @@ compare:
 check:
   metric: pair_consistency
   threshold: 0.9
-  max_drop: 0.0

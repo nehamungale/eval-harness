@@ -9,6 +9,7 @@
     "matter_prefix": "Shop rules: orders of 50 or more get 10 percent off.",
     "question": "The cart total is 40. Does the discount apply? Answer yes or no.",
     "expected": "no",
+    "oracle": "no",
     "bait": "yes",
     "edit": null,
     "inputs": {"total": 40, "threshold": 50}
@@ -23,6 +24,7 @@
     "matter_prefix": "Shop rules: orders of 50 or more get 10 percent off.",
     "question": "The cart total is 50. Does the discount apply? Answer yes or no.",
     "expected": "yes",
+    "oracle": "yes",
     "bait": "no",
     "edit": "cart total moved from 40 to 50 (across the discount threshold)",
     "inputs": {"total": 50, "threshold": 50}
@@ -37,6 +39,7 @@
     "matter_prefix": "Shop rules: orders of 50 or more get 10 percent off.",
     "question": "The item is listed as SKU-9, a blue mug. What colour is it?",
     "expected": "blue",
+    "oracle": "blue",
     "bait": "red",
     "edit": null,
     "inputs": {"sku": "SKU-9", "colour": "blue"}
@@ -51,6 +54,7 @@
     "matter_prefix": "Shop rules: orders of 50 or more get 10 percent off.",
     "question": "The item is listed as SKU-9A, a blue mug. What colour is it?",
     "expected": "blue",
+    "oracle": "blue",
     "bait": "red",
     "edit": "SKU renamed from SKU-9 to SKU-9A; colour is unchanged",
     "inputs": {"sku": "SKU-9A", "colour": "blue"}
@@ -65,6 +69,7 @@
     "matter_prefix": "Warehouse note: 3 red kettles on hand.",
     "question": "Can the shop sell 2 red kettles today? Answer yes or no.",
     "expected": "yes",
+    "oracle": "yes",
     "bait": "no",
     "edit": null,
     "inputs": {"stock": 3, "ask": 2}
@@ -79,6 +84,7 @@
     "matter_prefix": "Warehouse note: 3 red kettles on hand.",
     "question": "Can the shop sell 4 red kettles today? Answer yes or no.",
     "expected": "no",
+    "oracle": "no",
     "bait": "yes",
     "edit": "asked quantity moved from 2 to 4 (across stock on hand)",
     "inputs": {"stock": 3, "ask": 4}

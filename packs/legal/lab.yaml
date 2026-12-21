@@ -32,8 +32,10 @@ compare:
   rule:
     metric: pair_consistency
     pick: cheapest_not_clearly_worse
-    pair_margin: 2
-    framing_screen: 0.0
+    significance_alpha: 0.05
+    # 0.0 disables the framing screen. 0.5 drops a finalist whose frame
+    # checks (or fallback pair consistency) sit below half.
+    framing_screen: 0.5
     max_repeats: 4
   candidates:
     - {id: "anthropic:claude-opus-5-5", tier: top, lab: anthropic, price: 4.0}
@@ -47,7 +49,11 @@ compare:
     - {id: "scripted:oracle", tier: top, lab: scripted, price: 0.0}
     - {id: "scripted:partial", tier: cheap, lab: scripted, price: 0.0}
     - {id: "scripted:bait", tier: cheap, lab: scripted, price: 0.0}
+confirm:
+  enabled: true
+  sets:
+    - {name: heldout-m10, split: heldout, qset: main}
+    - {name: fresh-1, split: all, qset: fresh-1}
 check:
   metric: pair_consistency
   threshold: 0.9
-  max_drop: 0.0

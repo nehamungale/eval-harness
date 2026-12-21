@@ -18,12 +18,21 @@ SAFE_RUN_FIELDS = (
     "arm",
     "accuracy",
     "pair_consistency",
+    "pair_consistency_ci",
+    "both_correct",
+    "relation_consistent",
+    "hold_pass",
     "n_items",
+    "n_pairs",
     "tokens_in",
     "tokens_out",
+    "cost_tokens",
     "by_gen",
     "plan_hash",
     "seed",
+    "served_model",
+    "temperature",
+    "seed_sent",
 )
 
 SECURITY_HEADERS = {
@@ -63,9 +72,13 @@ def observe_payload(cfg: LabConfig) -> dict:
                 "run_id": row.get("run_id"),
                 "metric": row.get("metric"),
                 "score": row.get("score"),
+                "interval": row.get("interval"),
                 "previous": row.get("previous"),
+                "baseline": row.get("baseline"),
                 "ok": row.get("ok"),
+                "verdict": row.get("verdict"),
                 "failures": row.get("failures"),
+                "notes": row.get("notes"),
             })
     pinned = _read_json_yaml(cfg.pinned_path)
     if isinstance(pinned, dict):

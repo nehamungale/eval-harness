@@ -56,7 +56,11 @@ python3 -m eval_lab init ../legal-eval
 ./lab.sh                  # http://127.0.0.1:8766
 ```
 
-`lab compare` writes `.lab/<host>/selection.json` and `.lab/<host>/pinned.yaml`. `lab check` reads the pin, refreshes results (pass `--cache` to reuse the result cache), and fails if the metric is below the threshold, below the previous check, or below the pinned baseline.
+`lab compare` writes `.lab/<host>/selection.json` and `.lab/<host>/pinned.yaml`. After the pick it confirms the winner on confirmation sets named in `lab.yaml` (`confirm.sets`). For legal-eval those are held-out M10 (`split: heldout`) and a fresh set (`qset: fresh-1`, files under `data/fresh/1/`). Point `LEGAL_EVAL_PATH` at a legal-eval checkout that contains those files. Selection never loads them. If a set is missing, confirmation records a skip and continues.
+
+`lab check` reads the pin, refreshes results (pass `--cache` to reuse the result cache), and returns **PASS**, **FAIL**, or **INCONCLUSIVE**. The verdict compares the current score and its Wilson interval with the **pinned baseline** recorded at compare time, plus the absolute `threshold`. A drop whose interval still overlaps the baseline is INCONCLUSIVE. Previous-check scores are stored and shown in the UI so slow drift is visible, but they are not the gate: comparing only with the previous check would let a slow slide pass. Check also reruns the regression set and gates on per-trap-kind scores against the kinds recorded at pinning.
+
+`lab regressions add <run_id>` stores failed items and pairs with their `failure_tag`. Check grows that set from new failures.
 
 Live candidates, when keys exist, are listed in `packs/legal/lab.yaml`: a top and a cheap model each from Claude, Gemini and GPT, plus an Ollama model. GPT uses a direct OpenAI adapter (`OPENAI_API_KEY`). Ranking runs omit the ungraded reasoning field. Results are cached by a hash of model, prompt, settings, plan, full case record, dataset, host tree, grader source and harness version. Pass `--no-cache` to `run` or `compare` to recompute.
 
@@ -92,7 +96,13 @@ The host has no grader. `packs.toy.target` calls those functions and grades `ans
 
 ## Selection rule
 
-The rule lives in config before the run. Default: pick the cheapest model whose pair consistency is not clearly worse than the best, counting only pairs where one model is right and the other wrong. Tied is a valid outcome.
+The rule lives in config before the run. Default: pick the cheapest model whose pair consistency is not clearly worse than the best. "Clearly worse" is a paired exact test on discordant pairs, clustered by matter, logged in `selection.json` with the p-value. Tied is a valid outcome.
+
+Adaptive repeats are fresh runs. Where a provider supports it, the harness sends a seed (base seed plus the repeat index) and records the served model and the temperature actually sent. Answers are combined by majority vote per item.
+
+Pair summaries report Wilson intervals clustered by matter, both-correct and relation-consistent rates, and the share of hold pairs passed.
+
+The framing screen drops a Stage 2 finalist below `framing_screen`. **`framing_screen: 0.0` disables the screen.** The toy host has no framing node, so its config leaves the screen off. The legal pack uses `0.5`.
 
 Schedule:
 
@@ -104,7 +114,7 @@ Every drop is logged with reason, paired evidence and tokens spent so far. Stage
 
 ## UI
 
-`./lab.sh` serves Observe (runs, scores, regressions), Compare, and How it was picked (funnel, head-to-head grid, scores by trap kind, spend vs running everything). The server binds `127.0.0.1` only, rejects unexpected `Host` headers, and serves summary fields rather than per-item model outputs.
+`./lab.sh` serves Observe (runs, scores with intervals, check verdicts against the pinned baseline), Compare (pair consistency with intervals and cost), and How it was picked (funnel, paired-test head-to-head, scores by trap kind, confirmation sets, spend vs running everything). The server binds `127.0.0.1` only, rejects unexpected `Host` headers, and serves summary fields rather than per-item model outputs.
 
 ## Security and reproducibility
 

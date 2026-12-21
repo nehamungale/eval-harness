@@ -11,6 +11,8 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from .log import write_json
+from .pairs import pair_report
+from .stats import clustered_paired_test
 from pathlib import Path
 
 
@@ -31,27 +33,42 @@ OFFLINE_CANDIDATES = [
 ]
 
 
-def pair_map(summary: dict) -> dict[str, bool]:
-    return {p["pair"]: bool(p.get("consistent")) for p in summary.get("pairs") or [] if p.get("pair")}
+def pair_map(summary: dict) -> dict[str, dict]:
+    out = {}
+    for p in summary.get("pairs") or []:
+        if p.get("pair"):
+            out[p["pair"]] = p
+    return out
 
 
-def paired_evidence(a: dict, b: dict) -> dict:
-    """Count only pairs where one model is right and the other wrong."""
+def paired_evidence(a: dict, b: dict, alpha: float = 0.05) -> dict:
+    """Count only pairs where one model is right and the other wrong.
+
+    The comparison is a paired exact test on discordant pairs, clustered by
+    matter when pair rows carry a matter id.
+    """
     pa, pb = pair_map(a), pair_map(b)
     wins = losses = ties = 0
     diffs = []
+    discordant = []
     for pair in sorted(set(pa) | set(pb)):
         if pair not in pa or pair not in pb:
             continue
-        if pa[pair] == pb[pair]:
+        a_ok = bool(pa[pair].get("consistent"))
+        b_ok = bool(pb[pair].get("consistent"))
+        matter = pa[pair].get("matter") or pb[pair].get("matter")
+        if a_ok == b_ok:
             ties += 1
             continue
-        if pa[pair] and not pb[pair]:
+        if a_ok and not b_ok:
             wins += 1
-            diffs.append({"pair": pair, "winner": a["agent"], "loser": b["agent"]})
+            diffs.append({"pair": pair, "winner": a["agent"], "loser": b["agent"], "matter": matter})
+            discordant.append({"pair": pair, "matter": matter, "a_win": True})
         else:
             losses += 1
-            diffs.append({"pair": pair, "winner": b["agent"], "loser": a["agent"]})
+            diffs.append({"pair": pair, "winner": b["agent"], "loser": a["agent"], "matter": matter})
+            discordant.append({"pair": pair, "matter": matter, "a_win": False})
+    test = clustered_paired_test(discordant, cluster_key="matter", alpha=alpha)
     decided = wins + losses
     if decided == 0:
         outcome = "tied"
@@ -70,15 +87,19 @@ def paired_evidence(a: dict, b: dict) -> dict:
         "margin": wins - losses,
         "outcome": outcome,
         "differing_pairs": diffs,
-        "decided": outcome != "tied",
+        "decided": bool(test.get("significant")),
+        "test": test,
+        "p_value": test.get("p_value"),
+        "alpha": alpha,
     }
 
 
-def clearly_worse(candidate: dict, best: dict, margin: int) -> tuple[bool, dict]:
-    ev = paired_evidence(best, candidate)
+def clearly_worse(candidate: dict, best: dict, alpha: float = 0.05) -> tuple[bool, dict]:
+    ev = paired_evidence(best, candidate, alpha=alpha)
     # best vs candidate: wins = best better. Candidate is clearly worse when
-    # best wins by more than the configured pair margin.
-    worse = ev["wins"] - ev["losses"] > margin
+    # the clustered paired test finds the best significantly better.
+    test = ev.get("test") or {}
+    worse = bool(test.get("significant")) and ev["wins"] > ev["losses"]
     return worse, ev
 
 
@@ -87,13 +108,13 @@ def pick_winner(finalists: list[dict], rule: dict) -> dict:
     if not finalists:
         raise ValueError("no finalists to pick from")
     metric = rule.get("metric", "pair_consistency")
-    margin = int(rule.get("pair_margin", 2))
+    alpha = float(rule.get("significance_alpha", 0.05))
     ranked = sorted(finalists, key=lambda r: (-(r.get(metric) or 0), r.get("price", 0), r["agent"]))
     best = ranked[0]
     eligible = []
     drops = []
     for row in ranked:
-        worse, ev = clearly_worse(row, best, margin)
+        worse, ev = clearly_worse(row, best, alpha)
         if worse:
             drops.append({
                 "agent": row["agent"],
@@ -129,32 +150,109 @@ class SelectionLog:
         self.tokens += int(summary.get("tokens_in") or 0) + int(summary.get("tokens_out") or 0)
 
 
+def _answers(summary: dict) -> dict:
+    return {r["item"]: r.get("answer") for r in summary.get("results") or []}
+
+
+def _stable_answer(value: Any) -> str:
+    if isinstance(value, dict):
+        import json
+        return json.dumps(value, sort_keys=True, default=str)
+    return str(value)
+
+
+def majority_vote(runs: list[dict]) -> dict:
+    """Pick the majority answer per item and rebuild pair scores from those rows."""
+    if not runs:
+        raise ValueError("no repeat runs to vote on")
+    if not any(summary.get("results") for summary in runs):
+        voted = dict(runs[-1])
+        voted["repeats"] = len(runs)
+        voted["repeat_agreement"] = _answers(runs[0]) == _answers(runs[-1]) if len(runs) > 1 else True
+        voted["majority_vote"] = False
+        return voted
+    items = []
+    seen = set()
+    for summary in runs:
+        for row in summary.get("results") or []:
+            if row["item"] not in seen:
+                seen.add(row["item"])
+                items.append(row["item"])
+    voted_results = []
+    disagreements = 0
+    for item in items:
+        rows = []
+        for summary in runs:
+            for row in summary.get("results") or []:
+                if row["item"] == item:
+                    rows.append(row)
+                    break
+        counts: dict[str, int] = {}
+        for row in rows:
+            key = _stable_answer(row.get("answer"))
+            counts[key] = counts.get(key, 0) + 1
+        if len(counts) > 1:
+            disagreements += 1
+        winner_key = max(counts, key=lambda k: (counts[k], k == _stable_answer(rows[0].get("answer"))))
+        chosen = next(row for row in rows if _stable_answer(row.get("answer")) == winner_key)
+        voted_results.append(dict(chosen))
+    cases = []
+    for row in voted_results:
+        cases.append({
+            "id": row["item"],
+            "pair": row.get("pair"),
+            "expected": row.get("expected"),
+            "relation": row.get("relation"),
+            "matter": row.get("matter"),
+            "gen": row.get("gen"),
+            "failure_tag": row.get("failure_tag") or row.get("tag"),
+        })
+    report = pair_report(cases, voted_results)
+    voted = dict(runs[-1])
+    voted["results"] = voted_results
+    voted["pairs"] = report["pairs"]
+    voted["pair_consistency"] = report["pair_consistency"]
+    voted["twin_consistency"] = report["pair_consistency"]
+    voted["both_correct"] = report["both_correct"]
+    voted["relation_consistent"] = report["relation_consistent"]
+    voted["hold_pass"] = report["hold_pass"]
+    voted["pair_consistency_ci"] = report["pair_consistency_ci"]
+    voted["n_pairs"] = report["n_pairs"]
+    voted["n_hold"] = report["n_hold"]
+    voted["accuracy"] = sum(bool(r.get("correct")) for r in voted_results) / max(1, len(voted_results))
+    voted["repeats"] = len(runs)
+    voted["repeat_agreement"] = disagreements == 0
+    voted["repeat_disagreements"] = disagreements
+    voted["majority_vote"] = True
+    voted["tokens_in"] = sum(int(r.get("tokens_in") or 0) for r in runs)
+    voted["tokens_out"] = sum(int(r.get("tokens_out") or 0) for r in runs)
+    voted["cost_tokens"] = voted["tokens_in"] + voted["tokens_out"]
+    return voted
+
+
 def adaptive_repeats(run_once: Callable[[int], dict], max_repeats: int = 4) -> dict:
     """Run twice; further runs only when answers disagree. Majority vote per item."""
     runs = [run_once(0), run_once(1)]
-    def answers(summary):
-        return {r["item"]: r.get("answer") for r in summary.get("results") or []}
-    if answers(runs[0]) != answers(runs[1]) and max_repeats > 2:
+    if _answers(runs[0]) != _answers(runs[1]) and max_repeats > 2:
         for i in range(2, max_repeats):
             runs.append(run_once(i))
-            votes = {}
+            votes: dict[str, list] = {}
             disagree = False
             for summary in runs:
-                for item, ans in answers(summary).items():
+                for item, ans in _answers(summary).items():
                     votes.setdefault(item, []).append(ans)
             for item, vals in votes.items():
-                if len(set(map(str, vals))) > 1 and vals.count(max(set(vals), key=vals.count)) <= len(vals) / 2:
+                keys = [_stable_answer(v) for v in vals]
+                if len(set(keys)) > 1 and keys.count(max(set(keys), key=keys.count)) <= len(keys) / 2:
                     disagree = True
             if not disagree:
                 break
-    # keep the last run but attach repeat agreement
-    last = dict(runs[-1])
-    last["repeats"] = len(runs)
-    last["repeat_agreement"] = answers(runs[0]) == answers(runs[1])
-    return last
+    return majority_vote(runs)
 
 
 def screen_framing(summary: dict, min_frame: float) -> tuple[bool, str]:
+    if min_frame <= 0:
+        return True, "framing screen disabled (0.0)"
     frame = (summary.get("by_node") or {}).get("frame")
     if frame is None:
         # fall back to pair consistency as a cheap screen when framing is not reported
@@ -182,7 +280,7 @@ def run_selection(
     funnel = {"stage0": [], "stage1": [], "stage2": [], "drops": []}
     arms_plan = rule.get("plan_arms") or ["fixed_plan"]
     min_frame = float(rule.get("framing_screen", 0.0))
-    pair_margin = int(rule.get("pair_margin", 2))
+    alpha = float(rule.get("significance_alpha", 0.05))
     candidates = sorted(candidates, key=lambda c: c["id"])
     stage0_rule = dict(rule.get("stage0") or {})
     oracle_min = float(stage0_rule.get("oracle_min", 0.99))
@@ -218,17 +316,25 @@ def run_selection(
         slog.spend(summary)
         row = {**summary, "price": cand.get("price", 0), "tier": cand.get("tier"), "lab": cand.get("lab")}
         stage1.append(row)
-        funnel["stage1"].append({"agent": spec, "pair_consistency": summary.get("pair_consistency"), "kept": True})
+        funnel["stage1"].append({
+            "agent": spec,
+            "pair_consistency": summary.get("pair_consistency"),
+            "pair_consistency_ci": summary.get("pair_consistency_ci"),
+            "cost_tokens": summary.get("cost_tokens") or ((summary.get("tokens_in") or 0) + (summary.get("tokens_out") or 0)),
+            "price": cand.get("price", 0),
+            "kept": True,
+        })
         slog.add(stage=1, agent=spec, decision="ran", reason="direct arm",
-                 evidence={"pair_consistency": summary.get("pair_consistency"), "repeats": summary.get("repeats")})
+                 evidence={"pair_consistency": summary.get("pair_consistency"), "repeats": summary.get("repeats"),
+                           "p_note": "repeats are fresh runs; majority vote is applied per item"})
 
     stage1.sort(key=lambda r: r["agent"])
     best = sorted(stage1, key=lambda r: (-(r.get("pair_consistency") or 0), r["agent"]))[0]
     finalists = []
     for row in stage1:
-        worse, ev = clearly_worse(row, best, pair_margin)
+        worse, ev = clearly_worse(row, best, alpha)
         if worse:
-            drop = {"agent": row["agent"], "stage": 1, "reason": "clearly worse than the best on differing pairs",
+            drop = {"agent": row["agent"], "stage": 1, "reason": "clearly worse than the best on a clustered paired test",
                     "evidence": ev, "tokens_so_far": slog.tokens}
             funnel["drops"].append(drop)
             slog.add(decision="drop", **drop)
@@ -280,15 +386,29 @@ def run_selection(
         "rule": rule,
         "candidates": candidates,
         "stage0": {k: {"pair_consistency": v.get("pair_consistency"), "accuracy": v.get("accuracy")} for k, v in stage0.items()},
-        "stage1": [{"agent": r["agent"], "pair_consistency": r.get("pair_consistency"), "price": r.get("price")} for r in stage1],
-        "stage2": [{"agent": r["agent"], "arm": r.get("arm"), "pair_consistency": r.get("pair_consistency")} for r in stage2],
+        "stage1": [{
+            "agent": r["agent"],
+            "pair_consistency": r.get("pair_consistency"),
+            "pair_consistency_ci": r.get("pair_consistency_ci"),
+            "both_correct": r.get("both_correct"),
+            "relation_consistent": r.get("relation_consistent"),
+            "hold_pass": r.get("hold_pass"),
+            "price": r.get("price"),
+            "tokens_in": r.get("tokens_in"),
+            "tokens_out": r.get("tokens_out"),
+            "cost_tokens": r.get("cost_tokens") or ((r.get("tokens_in") or 0) + (r.get("tokens_out") or 0)),
+        } for r in stage1],
+        "stage2": [{"agent": r["agent"], "arm": r.get("arm"), "pair_consistency": r.get("pair_consistency"),
+                    "pair_consistency_ci": r.get("pair_consistency_ci")} for r in stage2],
         "funnel": funnel,
-        "head_to_head": _grid(stage1),
+        "head_to_head": _grid(stage1, alpha=alpha),
+        "significance_alpha": alpha,
         **(provenance or {}),
         "pick": {
             "agent": pick["winner"]["agent"],
             "arm": pick["winner"].get("arm") or "direct",
             "pair_consistency": pick["winner"].get("pair_consistency"),
+            "pair_consistency_ci": pick["winner"].get("pair_consistency_ci"),
             "price": pick["winner"].get("price"),
             "outcome": pick["outcome"],
             "tied": pick["tied"],
@@ -305,11 +425,11 @@ def run_selection(
     return record
 
 
-def _grid(stage1: list[dict]) -> list[dict]:
+def _grid(stage1: list[dict], alpha: float = 0.05) -> list[dict]:
     ordered = sorted(stage1, key=lambda r: r["agent"])
     grid = []
     for i, a in enumerate(ordered):
         for b in ordered[i + 1:]:
             left, right = (a, b) if a["agent"] <= b["agent"] else (b, a)
-            grid.append(paired_evidence(left, right))
+            grid.append(paired_evidence(left, right, alpha=alpha))
     return grid

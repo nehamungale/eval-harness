@@ -18,7 +18,8 @@ from .cache import ResultCache, cache_key
 from .config import LabConfig
 from .inspect_task import make_task
 from .log import EventLog, write_json
-from .pairs import group_pairs, pair_consistency, pair_success
+from .pairs import pair_report
+from .providers import apply_sampling
 from .provenance import (
     case_hash,
     dataset_hash,
@@ -67,6 +68,29 @@ def filter_cases(cases: list[dict], pattern: str | None, limit: int | None, spli
 def make_run_id(agent_spec: str, arm: str) -> str:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
     return f"{stamp}-{slug(agent_spec)}-{slug(arm)}-{uuid.uuid4().hex[:8]}"
+
+
+def _sampling_from_results(results: list[dict], settings: dict) -> dict:
+    served = []
+    temps = []
+    seeds_sent = []
+    for row in results:
+        usage = row.get("usage") or {}
+        if usage.get("served_model"):
+            served.append(usage.get("served_model"))
+        if usage.get("temperature") is not None:
+            temps.append(usage.get("temperature"))
+        if "seed_sent" in usage:
+            seeds_sent.append(bool(usage.get("seed_sent")))
+    served_model = served[0] if served and len(set(map(str, served))) == 1 else (served[0] if served else None)
+    temperature = temps[0] if temps else settings.get("temperature")
+    seed_sent = any(seeds_sent) if seeds_sent else False
+    return {
+        "served_model": served_model,
+        "temperature": temperature,
+        "seed_sent": seed_sent,
+        "seed": settings.get("seed"),
+    }
 
 
 def _cache_extra(case: dict, arm: str, fingerprints: dict) -> dict:
@@ -161,11 +185,16 @@ def run_arm(
     def compute_case(case: dict) -> dict:
         nonlocal tokens_in, tokens_out
         agent = binding.make_agent(agent_spec)
+        apply_sampling(agent, settings)
         result = binding.run_case(case, agent=agent, plan=plan, settings=settings)
         output = result.get("output") or {}
         extra = result.get("extra") or {}
         graded = binding.grade(case, output, extra)
-        usage = result.get("usage") or {}
+        usage = dict(result.get("usage") or {})
+        usage.setdefault("temperature", settings.get("temperature"))
+        usage.setdefault("seed", settings.get("seed"))
+        usage.setdefault("served_model", agent_spec)
+        usage.setdefault("seed_sent", False)
         tokens_in += int(usage.get("in") or 0)
         tokens_out += int(usage.get("out") or 0)
         row = {
@@ -173,10 +202,13 @@ def run_arm(
             "pair": case.get("pair"),
             "gen": case.get("gen"),
             "variant": case.get("variant"),
-            "matter": case.get("matter"),
+            "matter": case.get("matter") or case.get("group"),
+            "relation": case.get("relation"),
+            "failure_tag": case.get("failure_tag") or graded.get("tag"),
             **graded,
             "usage": usage,
             "output": output,
+            "extra": extra,
         }
         if use_cache:
             cache.set(key_for(case), row)
@@ -238,11 +270,8 @@ def run_arm(
     tokens_in = sum(int((r.get("usage") or {}).get("in") or 0) for r in results)
     tokens_out = sum(int((r.get("usage") or {}).get("out") or 0) for r in results)
 
-    pairs = []
-    for members in group_pairs(cases).values():
-        if len(members) >= 2:
-            pairs.append(pair_success(members, collected))
-    twin = pair_consistency(cases, results)
+    report = pair_report(cases, results)
+    twin = report["pair_consistency"]
     by_gen: dict[str, list[bool]] = {}
     by_node: dict[str, list[bool]] = {}
     for row in results:
@@ -250,6 +279,7 @@ def run_arm(
         extra = row.get("extra") or {}
         if "frame_ok" in extra:
             by_node.setdefault("frame", []).append(bool(extra.get("frame_ok")))
+    sampling = _sampling_from_results(results, settings)
     summary = {
         "run_id": run_id,
         "agent": agent_spec,
@@ -259,14 +289,25 @@ def run_arm(
         "accuracy": sum(bool(r.get("correct")) for r in results) / max(1, len(results)),
         "pair_consistency": twin,
         "twin_consistency": twin,
+        "both_correct": report["both_correct"],
+        "relation_consistent": report["relation_consistent"],
+        "hold_pass": report["hold_pass"],
+        "n_pairs": report["n_pairs"],
+        "n_hold": report["n_hold"],
+        "pair_consistency_ci": report["pair_consistency_ci"],
         "by_gen": {k: sum(v) / len(v) for k, v in by_gen.items()},
+        "by_gen_n": {k: len(v) for k, v in by_gen.items()},
         "by_node": {k: sum(v) / len(v) for k, v in by_node.items()},
-        "pairs": pairs,
+        "pairs": report["pairs"],
         "tokens_in": tokens_in,
         "tokens_out": tokens_out,
+        "cost_tokens": tokens_in + tokens_out,
         "seconds": round(time.time() - t0, 3),
         "seed": settings.get("seed"),
         "settings": settings,
+        "served_model": sampling["served_model"],
+        "temperature": sampling["temperature"],
+        "seed_sent": sampling["seed_sent"],
         "versions": versions(),
         "results": results,
         **provenance,
