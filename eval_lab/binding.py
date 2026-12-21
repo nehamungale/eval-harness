@@ -10,11 +10,10 @@ a pack adapter or a host module that follows the generic protocol:
 from __future__ import annotations
 
 import importlib
-import sys
-from pathlib import Path
 from typing import Any, Callable
 
 from .config import LabConfig, ROOT
+from .safety import append_sys_path
 
 
 def _import_from(module: str, attr: str | None = None) -> Any:
@@ -23,13 +22,11 @@ def _import_from(module: str, attr: str | None = None) -> Any:
 
 
 def attach_host(cfg: LabConfig) -> None:
+    # Append rather than insert at 0 so a host file cannot shadow the stdlib
+    # or an installed package (for example a host json.py).
     if cfg.host_path and cfg.host_sys_path:
-        path = str(Path(cfg.host_path).resolve())
-        if path not in sys.path:
-            sys.path.insert(0, path)
-    root = str(ROOT)
-    if root not in sys.path:
-        sys.path.insert(0, root)
+        append_sys_path(cfg.host_path)
+    append_sys_path(ROOT)
 
 
 class Binding:
@@ -40,6 +37,9 @@ class Binding:
         adapter = target.get("adapter")
         if adapter:
             self.adapter = _import_from(adapter)
+            bind = getattr(self.adapter, "bind_config", None)
+            if callable(bind):
+                bind(cfg)
         else:
             self.adapter = None
         self.protocol_module = target.get("module")
@@ -109,3 +109,9 @@ class Binding:
             return self._grade(case, output, extra or {})
         except TypeError:
             return self._grade(case, output)
+
+    def host_info(self) -> dict:
+        if self.adapter is not None and hasattr(self.adapter, "host_info"):
+            return self.adapter.host_info()
+        path = str(self.cfg.host_path) if self.cfg.host_path else None
+        return {"path": path, "kind": "config" if path else "none"}

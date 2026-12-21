@@ -8,8 +8,31 @@ from urllib.parse import urlparse
 
 from .config import LabConfig, load_config
 from .dotenv import load_dotenv
+from .safety import validate_run_id
 
 UI = Path(__file__).resolve().parent / "ui"
+
+SAFE_RUN_FIELDS = (
+    "run_id",
+    "agent",
+    "arm",
+    "accuracy",
+    "pair_consistency",
+    "n_items",
+    "tokens_in",
+    "tokens_out",
+    "by_gen",
+    "plan_hash",
+    "seed",
+)
+
+SECURITY_HEADERS = {
+    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+}
 
 
 def _read_json(path: Path):
@@ -18,33 +41,36 @@ def _read_json(path: Path):
     return json.loads(path.read_text())
 
 
+def public_run(data: dict | None) -> dict:
+    data = data or {}
+    return {key: data.get(key) for key in SAFE_RUN_FIELDS}
+
+
 def observe_payload(cfg: LabConfig) -> dict:
     runs = []
     if cfg.runs_dir.exists():
         for path in sorted(cfg.runs_dir.glob("*.summary.json")):
-            data = _read_json(path) or {}
-            runs.append({
-                "run_id": data.get("run_id"),
-                "agent": data.get("agent"),
-                "arm": data.get("arm"),
-                "accuracy": data.get("accuracy"),
-                "pair_consistency": data.get("pair_consistency"),
-                "n_items": data.get("n_items"),
-                "tokens_in": data.get("tokens_in"),
-                "tokens_out": data.get("tokens_out"),
-                "by_gen": data.get("by_gen"),
-                "plan_hash": data.get("plan_hash"),
-                "seed": data.get("seed"),
-            })
+            runs.append(public_run(_read_json(path)))
     history = []
     hist = cfg.workdir / "check_history.jsonl"
     if hist.exists():
         for line in hist.read_text().splitlines():
             try:
-                history.append(json.loads(line))
+                row = json.loads(line)
             except ValueError:
                 continue
-    return {"runs": runs, "history": history, "pinned": _read_json_yaml(cfg.pinned_path)}
+            history.append({
+                "run_id": row.get("run_id"),
+                "metric": row.get("metric"),
+                "score": row.get("score"),
+                "previous": row.get("previous"),
+                "ok": row.get("ok"),
+                "failures": row.get("failures"),
+            })
+    pinned = _read_json_yaml(cfg.pinned_path)
+    if isinstance(pinned, dict):
+        pinned = {"agent": pinned.get("agent"), "arm": pinned.get("arm")}
+    return {"runs": runs, "history": history, "pinned": pinned}
 
 
 def _read_json_yaml(path: Path):
@@ -52,6 +78,19 @@ def _read_json_yaml(path: Path):
         return None
     import yaml
     return yaml.safe_load(path.read_text())
+
+
+def host_allowed(host_header: str | None, port: int) -> bool:
+    if not host_header:
+        return False
+    host = host_header.strip().lower()
+    allowed = {
+        "127.0.0.1",
+        "localhost",
+        f"127.0.0.1:{port}",
+        f"localhost:{port}",
+    }
+    return host in allowed
 
 
 def make_handler(cfg: LabConfig):
@@ -62,6 +101,20 @@ def make_handler(cfg: LabConfig):
         def log_message(self, fmt, *args):
             return
 
+        def end_headers(self):
+            for key, value in SECURITY_HEADERS.items():
+                self.send_header(key, value)
+            super().end_headers()
+
+        def _port(self) -> int:
+            return int(self.server.server_address[1])
+
+        def _reject_host(self) -> bool:
+            if host_allowed(self.headers.get("Host"), self._port()):
+                return False
+            self._json({"error": "invalid host"}, 403)
+            return True
+
         def _json(self, payload, status=200):
             body = json.dumps(payload, default=str).encode()
             self.send_response(status)
@@ -71,6 +124,8 @@ def make_handler(cfg: LabConfig):
             self.wfile.write(body)
 
         def do_GET(self):
+            if self._reject_host():
+                return
             parsed = urlparse(self.path)
             if parsed.path in ("/", "/index.html", "/lab.html"):
                 self.path = "/lab.html"
@@ -89,11 +144,23 @@ def make_handler(cfg: LabConfig):
                 return self._json(observe_payload(cfg)["runs"])
             if parsed.path.startswith("/api/run/"):
                 run_id = parsed.path.rsplit("/", 1)[-1]
-                return self._json(_read_json(cfg.runs_dir / f"{run_id}.summary.json") or {})
+                try:
+                    validate_run_id(run_id)
+                except ValueError:
+                    return self._json({}, 404)
+                data = _read_json(cfg.runs_dir / f"{run_id}.summary.json")
+                return self._json(public_run(data) if data else {})
             return SimpleHTTPRequestHandler.do_GET(self)
 
         def do_POST(self):
+            if self._reject_host():
+                return
             self._json({"error": "read-only lab UI"}, 405)
+
+        def do_HEAD(self):
+            if self._reject_host():
+                return
+            return SimpleHTTPRequestHandler.do_HEAD(self)
 
     return Handler
 

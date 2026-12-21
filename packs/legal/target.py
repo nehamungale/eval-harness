@@ -3,24 +3,42 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 from pathlib import Path
 
 from eval_lab.providers import make_provider, parse_json
+from eval_lab.safety import append_sys_path, contained_path, validate_arm
 
 HOST = Path(os.environ.get("LEGAL_EVAL_PATH") or "/agent/repos/legal-eval")
+_CFG_HOST: Path | None = None
+LEGAL_SCRIPTED = {"oracle", "bait", "partial"}
+
+
+def bind_config(cfg) -> None:
+    global _CFG_HOST
+    _CFG_HOST = Path(cfg.host_path) if getattr(cfg, "host_path", None) else None
 
 
 def _ensure_host() -> Path:
-    path = Path(os.environ.get("LEGAL_EVAL_PATH") or HOST)
+    candidates: list[Path] = []
+    env = os.environ.get("LEGAL_EVAL_PATH")
+    if env:
+        candidates.append(Path(env))
+    if _CFG_HOST is not None:
+        candidates.append(_CFG_HOST)
+    candidates.append(HOST)
+    candidates.append(Path(__file__).resolve().parents[2].parent / "legal-eval")
+    path = next((p for p in candidates if p.exists()), candidates[0])
     if not path.exists():
-        # sibling checkout
-        sibling = Path(__file__).resolve().parents[2].parent / "legal-eval"
-        if sibling.exists():
-            path = sibling
-    if str(path) not in sys.path:
-        sys.path.insert(0, str(path))
-    return path
+        raise FileNotFoundError(
+            f"legal-eval checkout not found at {path}; set LEGAL_EVAL_PATH or lab.yaml host.path"
+        )
+    append_sys_path(path)
+    return path.resolve()
+
+
+def host_info() -> dict:
+    path = _ensure_host()
+    return {"path": str(path), "kind": "host"}
 
 
 class MemoryLog:
@@ -65,10 +83,13 @@ def make_agent(spec: str):
     _ensure_host()
     kind, _, mode = spec.partition(":")
     if kind == "scripted":
+        mode = mode or "oracle"
+        if mode not in LEGAL_SCRIPTED:
+            raise ValueError(f"unknown scripted mode {mode!r}; use oracle, bait, or partial")
         if mode == "partial":
             return PartialHost()
         from legaleval.agents import make
-        return make(f"scripted:{mode or 'oracle'}")
+        return make(f"scripted:{mode}")
     return HarnessAgent(spec, make_provider(spec))
 
 
@@ -88,7 +109,11 @@ def load_cases(split: str = "dev", qset: str = "main") -> list[dict]:
 
 def load_plan(arm: str) -> dict:
     host = _ensure_host()
-    path = host / "data" / "plans" / f"{arm}.json"
+    arm = validate_arm(arm)
+    plans = (host / "data" / "plans").resolve()
+    path = contained_path(plans / f"{arm}.json", plans)
+    if not path.is_file():
+        raise FileNotFoundError(f"unknown plan arm {arm!r}")
     return json.loads(path.read_text())
 
 

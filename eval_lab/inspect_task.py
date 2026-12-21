@@ -12,6 +12,11 @@ from inspect_ai.solver import Generate, TaskState, solver
 
 from .binding import Binding
 from .pairs import pair_consistency
+from .safety import slug
+
+
+def _safe_task_name(value: str) -> str:
+    return slug(value)
 
 
 def samples_from_cases(cases: list[dict]) -> MemoryDataset:
@@ -114,6 +119,6 @@ def make_task(
         solver=host_solver(binding, agent_spec, arm, settings, on_result=on_result),
         scorer=host_scorer(binding),
         model=None,
-        name=f"{binding.cfg.name}-{agent_spec}-{arm}",
+        name=f"{_safe_task_name(binding.cfg.name)}-{_safe_task_name(agent_spec)}-{_safe_task_name(arm)}",
         metadata={"agent": agent_spec, "arm": arm, "settings": settings},
     )

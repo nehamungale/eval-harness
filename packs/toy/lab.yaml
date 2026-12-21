@@ -19,6 +19,9 @@ pairs:
   expect: flip_or_hold
 compare:
   plan_arms: [direct]
+  stage0:
+    oracle_min: 0.99
+    bait_max: 0.30
   rule:
     metric: pair_consistency
     pick: cheapest_not_clearly_worse

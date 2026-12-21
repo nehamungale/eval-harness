@@ -10,7 +10,8 @@ class EventLog:
     def __init__(self, path: Path):
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.f = path.open("w")
+        # Exclusive create: a colliding run_id must fail rather than overwrite.
+        self.f = path.open("x")
         self.t0 = time.time()
         self.seq = 0
 

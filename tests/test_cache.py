@@ -9,3 +9,9 @@ def test_cache_key_changes_with_plan(tmp_path):
     cache.set(a, {"ok": True})
     assert cache.get(a)["ok"] is True
     assert cache.get(b) is None
+
+
+def test_cache_key_changes_with_case_fingerprint():
+    a = cache_key("m", "prompt", {"temperature": 0}, "plan", extra={"item": "1", "case": "aaa"})
+    b = cache_key("m", "prompt", {"temperature": 0}, "plan", extra={"item": "1", "case": "bbb"})
+    assert a != b
