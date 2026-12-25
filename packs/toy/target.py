@@ -138,7 +138,9 @@ def run_case(case: dict, *, agent, plan: dict, settings: dict) -> dict:
         from toy_agent import run_case as host_run
         result = host_run(case, provider=spec)
         output = {"answer": result.get("answer"), "trace": result.get("trace")}
-        return {"output": output, "usage": {"in": 0, "out": 0}, "extra": {"trace": result.get("trace"), "plan": plan.get("plan_id")}}
+        # answer is None and error is set when the model's reply was malformed.
+        extra = {"trace": result.get("trace"), "plan": plan.get("plan_id"), "error": result.get("error")}
+        return {"output": output, "usage": result.get("usage") or {"in": 0, "out": 0}, "extra": extra}
     from toyagent.eval_api import run_case as fixture_run
     return fixture_run(case, agent=agent, plan=plan, settings=settings)
 
@@ -151,4 +153,4 @@ def grade(case: dict, output: dict, extra: dict | None = None) -> dict:
     got = None if not output else output.get("answer")
     expected = case.get("expected")
     correct = got == expected
-    return {"answer": got, "expected": expected, "correct": correct}
+    return {"answer": got, "expected": expected, "correct": correct, "error": (extra or {}).get("error")}
