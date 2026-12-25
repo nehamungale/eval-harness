@@ -244,3 +244,22 @@ def test_run_records_provenance(tmp_path, monkeypatch):
     assert summary["dataset_hash"]
     assert summary["git"]["harness"]["commit"]
     assert summary["host"]
+
+
+@pytest.mark.parametrize("use_cache", [True, False])
+def test_each_case_runs_once(tmp_path, monkeypatch, use_cache):
+    host, _ = _copy_fixture(tmp_path)
+    cfg = _cfg_for_host(tmp_path, monkeypatch, host)
+    binding = Binding(cfg)
+    cases = binding.load_cases()[:4]
+    calls = []
+    real_run_case = binding.run_case
+
+    def counting(case, **kwargs):
+        calls.append(case["id"])
+        return real_run_case(case, **kwargs)
+
+    monkeypatch.setattr(binding, "run_case", counting)
+    summary = run_arm(cfg, binding, agent_spec="scripted:oracle", arm="direct", cases=cases, use_cache=use_cache)
+    assert sorted(calls) == sorted(c["id"] for c in cases)
+    assert summary["accuracy"] == 1.0

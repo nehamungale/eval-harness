@@ -88,19 +88,19 @@ Each case needs `id`, `question` or `input`, `expected`, and for pairs `pair`, `
 - cases with `pair`, `variant`, `relation` (`flip` or `preserve`), `edit`, `ticket`, `expected`, `bait`
 - scripted providers `scripted:oracle` and `scripted:flawed` (`scripted:bait` is treated as flawed)
 
-The host has no grader. `packs.toy.target` calls those functions and grades `answer` against `expected`. Host resolution order is: `TOY_AGENT_PATH`, then `lab.yaml` `host.path`, then a sibling `../toy-agent-eval` checkout, then the bundled `examples/toy-agent` fixture. Falling back to the fixture prints a warning. The run summary records the resolved host path and whether the real host or the fixture was used.
+The host has no grader. `packs.toy.target` calls those functions and grades `answer` against `expected`. A malformed model reply comes back as `answer: null` with an `error` and counts as wrong. Token counts come from the host's `usage`. Host resolution order is: `TOY_AGENT_PATH`, then `lab.yaml` `host.path`, then a sibling `../toy-agent-eval` checkout, then the bundled `examples/toy-agent` fixture. Falling back to the fixture prints a warning. The run summary records the resolved host path and whether the real host or the fixture was used.
 
 ## Selection rule
 
-The rule lives in config before the run. Default: pick the cheapest model whose pair consistency is not clearly worse than the best, counting only pairs where one model is right and the other wrong. Tied is a valid outcome.
+The rule lives in config before the run. Default: pick the cheapest model whose pair consistency is not clearly worse than the best, counting only pairs where one model is right and the other wrong. Each finalist's direct arm competes with its plan arms. At equal price and score, the one that used fewer tokens wins, then direct. Tied is a valid outcome.
 
 Schedule:
 
 1. Stage 0: scripted oracle and bait
-2. Stage 1: every candidate, direct arm, adaptive repeats
+2. Stage 1: every candidate, direct arm, adaptive repeats: two runs, more only if answers disagree, then a majority vote per item (a tie goes to the answer seen first)
 3. Stage 2: finalists only, plan arms, framing screen first on `fixed_plan`
 
-Every drop is logged with reason, paired evidence and tokens spent so far. Stage 0 thresholds live in `lab.yaml` under `compare.stage0` (`oracle_min`, `bait_max`).
+Every drop is logged with reason, paired evidence and tokens spent so far, counting every repeat. Token counts include results reused from the cache. Stage 0 thresholds live in `lab.yaml` under `compare.stage0` (`oracle_min`, `bait_max`).
 
 ## UI
 

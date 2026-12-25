@@ -18,7 +18,7 @@ from .cache import ResultCache, cache_key
 from .config import LabConfig
 from .inspect_task import make_task
 from .log import EventLog, write_json
-from .pairs import group_pairs, pair_consistency, pair_success
+from .pairs import group_pairs, item_scores, pair_consistency, pair_success
 from .provenance import (
     case_hash,
     dataset_hash,
@@ -189,8 +189,12 @@ def run_arm(
             if cache.get(key_for(case)) is not None:
                 pre_cached.add(case["id"])
 
+    # Rows computed by the Inspect pass, reused below so no case runs twice.
+    fresh: dict[str, dict] = {}
+
     if use_inspect:
         def on_result(row: dict) -> None:
+            fresh[row["item"]] = row
             if not use_cache:
                 return
             case_id = row["item"]
@@ -222,14 +226,10 @@ def run_arm(
                 row = cached
             else:
                 row = compute_case(case)
-        elif use_cache:
-            cached = cache.get(key)
-            if cached:
-                # Freshly computed by the Inspect pass; not a cache reuse.
-                log("item_end", **{k: v for k, v in cached.items() if k != "output"})
-                row = cached
-            else:
-                row = compute_case(case)
+        elif case["id"] in fresh:
+            # Freshly computed by the Inspect pass; not a cache reuse.
+            row = fresh[case["id"]]
+            log("item_end", **{k: v for k, v in row.items() if k != "output"})
         else:
             row = compute_case(case)
         collected[case["id"]] = row
@@ -243,24 +243,15 @@ def run_arm(
         if len(members) >= 2:
             pairs.append(pair_success(members, collected))
     twin = pair_consistency(cases, results)
-    by_gen: dict[str, list[bool]] = {}
-    by_node: dict[str, list[bool]] = {}
-    for row in results:
-        by_gen.setdefault(row.get("gen") or "unknown", []).append(bool(row.get("correct")))
-        extra = row.get("extra") or {}
-        if "frame_ok" in extra:
-            by_node.setdefault("frame", []).append(bool(extra.get("frame_ok")))
     summary = {
         "run_id": run_id,
         "agent": agent_spec,
         "arm": arm,
         "plan_hash": phash,
         "n_items": len(results),
-        "accuracy": sum(bool(r.get("correct")) for r in results) / max(1, len(results)),
+        **item_scores(results),
         "pair_consistency": twin,
         "twin_consistency": twin,
-        "by_gen": {k: sum(v) / len(v) for k, v in by_gen.items()},
-        "by_node": {k: sum(v) / len(v) for k, v in by_node.items()},
         "pairs": pairs,
         "tokens_in": tokens_in,
         "tokens_out": tokens_out,

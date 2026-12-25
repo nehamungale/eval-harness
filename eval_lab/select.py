@@ -3,6 +3,7 @@
 Stage 0: scripted oracle and bait.
 Stage 1: every candidate runs the direct arm once.
 Stage 2: only finalists get plan arms.
+The pick is made over every finalist's direct and plan arm results.
 Repeats are adaptive. Head-to-head uses only pairs where one model is right
 and the other wrong. Tied is a valid outcome.
 """
@@ -11,6 +12,7 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from .log import write_json
+from .pairs import _stable, majority_vote
 from pathlib import Path
 
 
@@ -29,6 +31,20 @@ OFFLINE_CANDIDATES = [
     {"id": "scripted:partial", "tier": "cheap", "lab": "scripted", "price": 0.0},
     {"id": "scripted:bait", "tier": "cheap", "lab": "scripted", "price": 0.0},
 ]
+
+
+def _tokens(summary: dict) -> int:
+    return int(summary.get("tokens_in") or 0) + int(summary.get("tokens_out") or 0)
+
+
+def _label(row: dict) -> str:
+    return f"{row['agent']} / {row.get('arm') or 'direct'}"
+
+
+def _cost_order(row: dict) -> tuple:
+    """Break equal price and score by tokens used, then prefer the direct arm."""
+    arm = row.get("arm") or "direct"
+    return (_tokens(row), arm != "direct", row["agent"], arm)
 
 
 def pair_map(summary: dict) -> dict[str, bool]:
@@ -64,6 +80,8 @@ def paired_evidence(a: dict, b: dict) -> dict:
     return {
         "a": a["agent"],
         "b": b["agent"],
+        "a_arm": a.get("arm") or "direct",
+        "b_arm": b.get("arm") or "direct",
         "wins": wins,
         "losses": losses,
         "ties": ties,
@@ -83,12 +101,12 @@ def clearly_worse(candidate: dict, best: dict, margin: int) -> tuple[bool, dict]
 
 
 def pick_winner(finalists: list[dict], rule: dict) -> dict:
-    """Cheapest model whose pair consistency is not clearly worse than the best."""
+    """Cheapest model and arm whose pair consistency is not clearly worse than the best."""
     if not finalists:
         raise ValueError("no finalists to pick from")
     metric = rule.get("metric", "pair_consistency")
     margin = int(rule.get("pair_margin", 2))
-    ranked = sorted(finalists, key=lambda r: (-(r.get(metric) or 0), r.get("price", 0), r["agent"]))
+    ranked = sorted(finalists, key=lambda r: (-(r.get(metric) or 0), r.get("price", 0), *_cost_order(r)))
     best = ranked[0]
     eligible = []
     drops = []
@@ -97,18 +115,19 @@ def pick_winner(finalists: list[dict], rule: dict) -> dict:
         if worse:
             drops.append({
                 "agent": row["agent"],
+                "arm": row.get("arm") or "direct",
                 "reason": "pair consistency clearly worse than the best",
                 "evidence": ev,
             })
         else:
             eligible.append(row)
-    eligible.sort(key=lambda r: (r.get("price", 0), -(r.get(metric) or 0), r["agent"]))
+    eligible.sort(key=lambda r: (r.get("price", 0), -(r.get(metric) or 0), *_cost_order(r)))
     winner = eligible[0]
-    tied = [r["agent"] for r in eligible if abs((r.get(metric) or 0) - (winner.get(metric) or 0)) < 1e-9]
+    tied = [_label(r) for r in eligible if abs((r.get(metric) or 0) - (winner.get(metric) or 0)) < 1e-9]
     return {
         "winner": winner,
         "best": best,
-        "eligible": [r["agent"] for r in eligible],
+        "eligible": [_label(r) for r in eligible],
         "tied": tied if len(tied) > 1 else [],
         "drops": drops,
         "rule": rule,
@@ -126,32 +145,32 @@ class SelectionLog:
         self.events.append(event)
 
     def spend(self, summary: dict) -> None:
-        self.tokens += int(summary.get("tokens_in") or 0) + int(summary.get("tokens_out") or 0)
+        self.tokens += summary.get("repeat_tokens", _tokens(summary))
 
 
 def adaptive_repeats(run_once: Callable[[int], dict], max_repeats: int = 4) -> dict:
     """Run twice; further runs only when answers disagree. Majority vote per item."""
     runs = [run_once(0), run_once(1)]
+
     def answers(summary):
-        return {r["item"]: r.get("answer") for r in summary.get("results") or []}
-    if answers(runs[0]) != answers(runs[1]) and max_repeats > 2:
-        for i in range(2, max_repeats):
-            runs.append(run_once(i))
-            votes = {}
-            disagree = False
-            for summary in runs:
-                for item, ans in answers(summary).items():
-                    votes.setdefault(item, []).append(ans)
-            for item, vals in votes.items():
-                if len(set(map(str, vals))) > 1 and vals.count(max(set(vals), key=vals.count)) <= len(vals) / 2:
-                    disagree = True
-            if not disagree:
-                break
-    # keep the last run but attach repeat agreement
-    last = dict(runs[-1])
-    last["repeats"] = len(runs)
-    last["repeat_agreement"] = answers(runs[0]) == answers(runs[1])
-    return last
+        return {r["item"]: _stable(r.get("answer")) for r in summary.get("results") or []}
+
+    def undecided() -> bool:
+        votes: dict[str, list[str]] = {}
+        for summary in runs:
+            for item, ans in answers(summary).items():
+                votes.setdefault(item, []).append(ans)
+        return any(max(map(vals.count, vals)) <= len(vals) / 2 for vals in votes.values())
+
+    agree = answers(runs[0]) == answers(runs[1])
+    while undecided() and len(runs) < max_repeats:
+        runs.append(run_once(len(runs)))
+    merged = dict(runs[-1]) if agree else majority_vote(runs)
+    merged["repeats"] = len(runs)
+    merged["repeat_agreement"] = agree
+    # tokens_in/tokens_out stay per run; this is what all the repeats used.
+    merged["repeat_tokens"] = sum(_tokens(r) for r in runs)
+    return merged
 
 
 def screen_framing(summary: dict, min_frame: float) -> tuple[bool, str]:
@@ -244,37 +263,37 @@ def run_selection(
         slog.spend(screen)
         keep, why = screen_framing(screen, min_frame)
         if not keep:
-            drop = {"agent": spec, "stage": 2, "reason": why, "evidence": {"screen": screen.get("pair_consistency")},
+            drop = {"agent": spec, "stage": 2, "reason": f"plan arms skipped, direct result kept: {why}", "evidence": {"screen": screen.get("pair_consistency")},
                     "tokens_so_far": slog.tokens}
             funnel["drops"].append(drop)
             slog.add(decision="drop", **drop)
             continue
-        plan_summary = screen
-        for arm in arms_plan:
-            if arm == arms_plan[0]:
-                continue
+        plan_summaries = [screen]
+        for arm in arms_plan[1:]:
             plan_summary = run_fn(spec, arm, {"ranking": True, "include_reasoning": False, "stage": 2})
             slog.spend(plan_summary)
-        chosen = dict(plan_summary)
-        chosen["price"] = row.get("price", 0)
-        chosen["direct_pair_consistency"] = row.get("pair_consistency")
-        stage2.append(chosen)
-        funnel["stage2"].append({"agent": spec, "pair_consistency": chosen.get("pair_consistency"), "kept": True, "screen": why})
+            plan_summaries.append(plan_summary)
+        for plan_summary in plan_summaries:
+            chosen = dict(plan_summary)
+            chosen["price"] = row.get("price", 0)
+            chosen["direct_pair_consistency"] = row.get("pair_consistency")
+            stage2.append(chosen)
+            funnel["stage2"].append({"agent": spec, "arm": chosen.get("arm"), "pair_consistency": chosen.get("pair_consistency"),
+                                     "kept": True, "screen": why})
         slog.add(stage=2, agent=spec, decision="keep", reason=why)
 
-    stage2.sort(key=lambda r: r["agent"])
+    stage2.sort(key=lambda r: (r["agent"], r.get("arm") or ""))
     funnel["stage1"].sort(key=lambda r: r["agent"])
-    funnel["stage2"].sort(key=lambda r: r["agent"])
+    funnel["stage2"].sort(key=lambda r: (r["agent"], r.get("arm") or ""))
     funnel["drops"].sort(key=lambda r: (r.get("stage") or 0, r.get("agent") or ""))
-    pool = stage2 or finalists
+    # Direct competes with the plan arms. If direct was itself re-run as a
+    # stage 2 arm, that result stands in for the stage 1 one.
+    rerun = {r["agent"] for r in stage2 if (r.get("arm") or "direct") == "direct"}
+    pool = stage2 + [r for r in finalists if r["agent"] not in rerun]
     pick = pick_winner(pool, rule)
-    naive_tokens = slog.tokens  # actual spend
-    # everything: each candidate × (direct + plan arms) × 2 repeats, plus stage 0
-    n_items_tokens = 0
-    if stage1:
-        per = (stage1[0].get("tokens_in") or 0) + (stage1[0].get("tokens_out") or 0)
-        n_items_tokens = per
-    everything = n_items_tokens * max(1, len(candidates)) * (1 + len(arms_plan)) * 2
+    # everything: each candidate × (direct + plan arms) × 2 repeats, plus stage 0.
+    # An estimate: it prices every arm at the candidate's direct-arm tokens.
+    everything = sum(map(_tokens, stage0.values())) + sum(map(_tokens, stage1)) * (1 + len(arms_plan)) * 2
     record = {
         "offline": offline,
         "rule": rule,
