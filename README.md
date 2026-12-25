@@ -92,15 +92,15 @@ The host has no grader. `packs.toy.target` calls those functions and grades `ans
 
 ## Selection rule
 
-The rule lives in config before the run. Default: pick the cheapest model whose pair consistency is not clearly worse than the best, counting only pairs where one model is right and the other wrong. Tied is a valid outcome.
+The rule lives in config before the run. Default: pick the cheapest model whose pair consistency is not clearly worse than the best, counting only pairs where one model is right and the other wrong. Each finalist's direct arm competes with its plan arms. At equal price and score, the one that used fewer tokens wins, then direct. Tied is a valid outcome.
 
 Schedule:
 
 1. Stage 0: scripted oracle and bait
-2. Stage 1: every candidate, direct arm, adaptive repeats
+2. Stage 1: every candidate, direct arm, adaptive repeats: two runs, more only if answers disagree, then a majority vote per item (a tie goes to the answer seen first)
 3. Stage 2: finalists only, plan arms, framing screen first on `fixed_plan`
 
-Every drop is logged with reason, paired evidence and tokens spent so far. Stage 0 thresholds live in `lab.yaml` under `compare.stage0` (`oracle_min`, `bait_max`).
+Every drop is logged with reason, paired evidence and tokens spent so far, counting every repeat. Token counts include results reused from the cache. Stage 0 thresholds live in `lab.yaml` under `compare.stage0` (`oracle_min`, `bait_max`).
 
 ## UI
 

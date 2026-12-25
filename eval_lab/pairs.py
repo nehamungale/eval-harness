@@ -36,26 +36,29 @@ def expected_relation(members: list[dict]) -> str:
 
 def pair_success(members: list[dict], results_by_id: dict[str, dict]) -> dict[str, Any]:
     """A pair scores only when every member is right and the answers flip or hold as gold does."""
-    relation = expected_relation(members)
-    got = []
-    all_correct = True
-    for item in members:
-        row = results_by_id.get(item["id"]) or {}
-        all_correct = all_correct and bool(row.get("correct"))
-        got.append(row.get("answer"))
+    rows = [results_by_id.get(item["id"]) or {} for item in members]
+    return {
+        "pair": members[0].get("pair"),
+        "relation": expected_relation(members),
+        **score_rows(expected_relation(members), rows),
+        "edit": next((m.get("edit") for m in members if m.get("edit")), None),
+        "gen": members[0].get("gen"),
+    }
+
+
+def score_rows(relation: str, rows: list[dict]) -> dict[str, Any]:
+    """Score one pair from its graded rows, given whether gold flips or holds."""
+    got = [row.get("answer") for row in rows]
+    all_correct = all(bool(row.get("correct")) for row in rows)
     if relation == "flip":
         relation_ok = len({_stable(a) for a in got}) > 1
     else:
         relation_ok = len({_stable(a) for a in got}) <= 1
     return {
-        "pair": members[0].get("pair"),
-        "relation": relation,
         "both_correct": all_correct,
         "relation_ok": relation_ok,
         "consistent": all_correct and relation_ok,
         "answers": got,
-        "edit": next((m.get("edit") for m in members if m.get("edit")), None),
-        "gen": members[0].get("gen"),
     }
 
 
@@ -70,3 +73,53 @@ def pair_consistency(items: list[dict], results: list[dict], pair_key: str = "pa
     if not scored:
         return None
     return sum(scored) / len(scored)
+
+
+def item_scores(results: list[dict]) -> dict[str, Any]:
+    """Scores that need only the graded rows: accuracy, per generator, per plan node."""
+    by_gen: dict[str, list[bool]] = defaultdict(list)
+    by_node: dict[str, list[bool]] = defaultdict(list)
+    for row in results:
+        by_gen[row.get("gen") or "unknown"].append(bool(row.get("correct")))
+        extra = row.get("extra") or {}
+        if "frame_ok" in extra:
+            by_node["frame"].append(bool(extra.get("frame_ok")))
+    return {
+        "accuracy": sum(bool(r.get("correct")) for r in results) / max(1, len(results)),
+        "by_gen": {k: sum(v) / len(v) for k, v in by_gen.items()},
+        "by_node": {k: sum(v) / len(v) for k, v in by_node.items()},
+    }
+
+
+def majority_vote(runs: list[dict]) -> dict:
+    """Merge repeat summaries: each item takes its most common answer, then rescore.
+
+    A tie goes to the answer seen in the earliest run, whether or not it is right.
+    """
+    rows_by_item: dict[str, list[dict]] = defaultdict(list)
+    for summary in runs:
+        for row in summary.get("results") or []:
+            rows_by_item[row["item"]].append(row)
+    results = []
+    for rows in rows_by_item.values():
+        votes = [_stable(row.get("answer")) for row in rows]
+        top = max(votes, key=votes.count)  # max keeps the first of equals
+        results.append(rows[votes.index(top)])
+
+    by_pair: dict[str, list[dict]] = defaultdict(list)
+    for row in results:
+        by_pair[str(row.get("pair"))].append(row)
+    merged = dict(runs[-1])
+    pairs = [
+        {**p, **score_rows(p["relation"], by_pair[str(p["pair"])])}
+        for p in merged.get("pairs") or []
+    ]
+    consistency = sum(p["consistent"] for p in pairs) / len(pairs) if pairs else None
+    merged.update(
+        results=results,
+        pairs=pairs,
+        pair_consistency=consistency,
+        twin_consistency=consistency,
+        **item_scores(results),
+    )
+    return merged

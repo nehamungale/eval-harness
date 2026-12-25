@@ -55,7 +55,7 @@ function renderPicked(data) {
     <div class="funnel">
       <div class="stage"><b>Stage 0</b> scripted oracle and bait<br>${(funnel.stage0 || []).map(x => esc(x.agent) + " " + esc(pct(x.pair_consistency))).join(" · ") || "—"}</div>
       <div class="stage"><b>Stage 1</b> every candidate, direct<br>${(funnel.stage1 || []).map(x => esc(x.agent) + " " + esc(pct(x.pair_consistency))).join(" · ") || "—"}</div>
-      <div class="stage"><b>Stage 2</b> finalists, plan arms<br>${(funnel.stage2 || []).map(x => esc(x.agent) + " " + esc(pct(x.pair_consistency))).join(" · ") || "—"}</div>
+      <div class="stage"><b>Stage 2</b> finalists, plan arms<br>${(funnel.stage2 || []).map(x => esc(x.agent) + (x.arm ? " / " + esc(x.arm) : "") + " " + esc(pct(x.pair_consistency))).join(" · ") || "—"}</div>
     </div>
     <h3>Who left, and why</h3><ul>${drops || "<li>No drops recorded.</li>"}</ul></div>
     <div class="card"><h2>Head to head</h2>
