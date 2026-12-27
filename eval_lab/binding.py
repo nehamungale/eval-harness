@@ -13,6 +13,7 @@ import importlib
 from typing import Any, Callable
 
 from .config import LabConfig, ROOT
+from .pipeline import PREFIX, PipelineAgent, stage_ids
 from .safety import append_sys_path
 
 
@@ -48,6 +49,7 @@ class Binding:
         self._grade = self._fn("grade")
         self._make_agent = self._fn("make_agent", required=False)
         self._load_plan = self._fn("load_plan", required=False)
+        self.grade_stage = self._fn("grade_stage", required=False)
         self._prompt_parts = self._fn("prompt_parts", required=False)
 
     def _fn(self, name: str, required: bool = True) -> Callable | None:
@@ -80,6 +82,11 @@ class Binding:
             return list(self._load_cases())
 
     def make_agent(self, spec: str) -> Any:
+        if spec.startswith(PREFIX):
+            return PipelineAgent(spec, self._make_one_agent, stage_ids(self.cfg.pipeline))
+        return self._make_one_agent(spec)
+
+    def _make_one_agent(self, spec: str) -> Any:
         if self._make_agent:
             return self._make_agent(spec)
         from .providers import make_provider

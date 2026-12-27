@@ -1,0 +1,28 @@
+# Three features in a row, each free to use a different model. Runs with no keys:
+#   python3 -m eval_lab --config examples/support-pipeline/lab.yaml compare
+name: support-pipeline
+workdir: .lab/support-pipeline
+host:
+  path: .
+target:
+  module: support_pipeline
+pipeline:
+  # In run order. The last stage gives the final answer.
+  # A stage can limit its models: {id: triage, candidates: ["demo:small"]}
+  stages: [triage, policy, decide]
+compare:
+  stage0:
+    oracle_min: 0.99
+    bait_max: 0.2
+  rule:
+    metric: pair_consistency
+    pair_margin: 1
+  # price is dollars per million tokens
+  candidates: &models
+    - {id: "demo:large", price: 5.0}
+    - {id: "demo:medium", price: 1.0}
+    - {id: "demo:small", price: 0.2}
+  offline_candidates: *models
+check:
+  metric: pair_consistency
+  threshold: 0.9

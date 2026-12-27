@@ -1,6 +1,7 @@
 """Shared validation for names that become file paths or HTML."""
 from __future__ import annotations
 
+import hashlib
 import re
 from pathlib import Path
 
@@ -22,6 +23,8 @@ def validate_arm(arm: str) -> str:
 
 def slug(value: str) -> str:
     text = SLUG_RE.sub("_", str(value)).strip("._")
+    if len(text) > 80:  # pipeline specs name several models; keep filenames short but distinct
+        text = f"{text[:70]}-{hashlib.sha256(str(value).encode()).hexdigest()[:8]}"
     return text or "x"
 
 

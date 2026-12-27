@@ -111,6 +111,11 @@ class ScriptedProvider(BaseProvider):
         item = item or {}
         if self.host_agent is not None:
             return self.host_agent.complete(system, user, item, stage)
+        steps = item.get("expected_steps") or {}
+        if stage in steps:  # one stage of a pipeline: reply with that stage's own output
+            baited = self.mode == "bait" or (self.mode == "partial" and item.get("variant") == "b")
+            out = (item.get("bait_steps") or {}).get(stage, steps[stage]) if baited else steps[stage]
+            return json.dumps(out), {"in": 0, "out": 0}
         if self.mode == "bait" and item.get("bait") is not None:
             answer = item["bait"]
         elif self.mode == "partial" and item.get("variant") == "b":

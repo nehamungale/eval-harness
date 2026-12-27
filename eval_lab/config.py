@@ -80,6 +80,7 @@ class LabConfig:
         self.grader = data.get("grader") or {}
         self.metrics = data.get("metrics") or {}
         self.compare = data.get("compare") or {}
+        self.pipeline = data.get("pipeline") or {}
         self.check = data.get("check") or {}
         self.providers = data.get("providers") or {}
         self.ui = data.get("ui") or {}

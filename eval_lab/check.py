@@ -77,7 +77,17 @@ def check(cfg: LabConfig, *, items: str = "*", limit: int | None = None, use_cac
         baseline = pinned.get("pair_consistency")
     if baseline is not None and score < float(baseline) - max_drop:
         failures.append(f"{metric} {score:.3f} dropped below pinned baseline {float(baseline):.3f}")
+    stage_drops = {
+        stage: [before, summary["by_stage"][stage]]
+        for stage, before in (pinned.get("by_stage") or {}).items()
+        if summary.get("by_stage", {}).get(stage, before) < before
+    }
+    if failures and stage_drops:
+        failures.append("stages that dropped since pinning: " + ", ".join(
+            f"{stage} {before:.0%} to {now:.0%}" for stage, (before, now) in stage_drops.items()))
     record = {
+        "by_stage": summary.get("by_stage"),
+        "first_fault": summary.get("first_fault"),
         "metric": metric,
         "score": score,
         "threshold": threshold,

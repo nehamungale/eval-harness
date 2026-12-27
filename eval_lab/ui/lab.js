@@ -10,12 +10,13 @@ const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({
 
 document.querySelectorAll("nav button").forEach(btn => btn.onclick = () => {
   document.querySelectorAll("nav button").forEach(b => b.setAttribute("aria-selected", b === btn));
-  ["observe","compare","picked"].forEach(id => $(id).hidden = id !== btn.dataset.tab);
+  ["observe","compare","pipeline","picked"].forEach(id => $(id).hidden = id !== btn.dataset.tab);
 });
 
 async function load() {
   const observe = await (await fetch("/api/observe")).json();
   const picked = await (await fetch("/api/picked")).json();
+  renderPipeline(await (await fetch("/api/pipeline")).json());
   renderObserve(observe);
   renderCompare(picked);
   renderPicked(picked);
@@ -39,6 +40,34 @@ function renderCompare(data) {
   $("compare").innerHTML = `<div class="card"><h2>Compare</h2>
     <p class="mute">Stage 1 direct scores. Winner is pinned by the rule written before the run.</p>
     <table><thead><tr><th>Agent</th><th>Pair consistency</th><th>Price</th></tr></thead><tbody>${rows || "<tr><td colspan=3>Run lab compare first.</td></tr>"}</tbody></table></div>`;
+}
+
+const money = (x) => x == null ? "n/a" : "$" + x.toFixed(2);
+
+function renderPipeline(data) {
+  if (!data.pick) {
+    $("pipeline").innerHTML = `<div class="card"><h2>Pipeline</h2><p>No pipeline results yet. Add <code>pipeline.stages</code> to lab.yaml, then run <code>lab compare</code>.</p></div>`;
+    return;
+  }
+  const { pick, best_single_model: single, metric, stages } = data;
+  const wrong = Object.values(pick.first_fault || {}).reduce((a, b) => a + b, 0);
+  const gains = Object.fromEntries((data.ceiling || []).map(c => [c.stage, c[metric]]));
+  const stageRows = stages.map(s => `<tr><td>${esc(s)}</td><td>${esc(pick.models[s])}</td><td>${esc(pct((pick.by_stage || {})[s]))}</td><td>${esc((pick.first_fault || {})[s] || 0)}</td><td>${esc(gains[s] == null ? "—" : pct(gains[s]))}</td><td>${esc((pick.stage_tokens || {})[s] ?? "n/a")}</td></tr>`).join("");
+  const unexplained = (pick.first_fault || {})["none flagged"];
+  const mixes = data.combinations.map(c => `<tr class="${c.status === "picked" ? "picked" : ""}">${stages.map(s => `<td>${esc(c.models[s])}</td>`).join("")}<td>${esc(pct(c[metric]))}</td><td>${esc(money(c.cost_per_1000))}</td><td>${esc(c.status)}</td></tr>`).join("");
+  $("pipeline").innerHTML = `<div class="card"><h2>Whole pipeline</h2>
+    <div class="stats">
+      <div><div class="mute">Picked mix, end to end</div><div class="big">${esc(pct(pick[metric]))}</div><div>${esc(money(pick.cost_per_1000))} per 1,000 cases</div></div>
+      <div><div class="mute">Best single model: ${esc(single.models[stages[0]])}</div><div class="big">${esc(pct(single[metric]))}</div><div>${esc(money(single.cost_per_1000))} per 1,000 cases</div></div>
+    </div>
+    <p class="mute">Score: ${esc(metric.replaceAll("_", " "))}. ${pick.outcome === "picked" ? "" : esc(pick.outcome) + "."}</p></div>
+    <div class="card"><h2>Stage by stage</h2>
+    <p class="mute">A later stage can score low only because it was handed a wrong input. "Failed first" counts wrong answers by where the error started. This mix had ${esc(wrong)} wrong.</p>
+    <div class="scroll"><table><thead><tr><th>Stage</th><th>Model</th><th>Right</th><th>Failed first</th><th>End to end if this were perfect</th><th>Tokens</th></tr></thead><tbody>${stageRows}</tbody></table></div>
+    ${unexplained ? `<p>${esc(unexplained)} wrong answers had no wrong stage flagged.</p>` : ""}</div>
+    <div class="card"><h2>Mixes tried</h2>
+    <p class="mute">${esc(data.runs)} runs in total. Trying every mix would take ${esc(data.runs_if_every_mix)}.</p>
+    <div class="scroll"><table><thead><tr>${stages.map(s => `<th>${esc(s)}</th>`).join("")}<th>End to end</th><th>Cost per 1,000</th><th>Result</th></tr></thead><tbody>${mixes}</tbody></table></div></div>`;
 }
 
 function renderPicked(data) {

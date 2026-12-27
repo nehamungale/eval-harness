@@ -55,6 +55,26 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
 
+def _pct(value: float | None) -> str:
+    return "n/a" if value is None else f"{value:.0%}"
+
+
+def _print_pipeline(record: dict) -> None:
+    metric, single, pick = record["metric"], record["best_single_model"], record["pick"]
+
+    def cost(row):
+        return "" if row["cost_per_1000"] is None else f", ${row['cost_per_1000']:.2f} per 1,000 cases"
+
+    print(f"end to end: {metric} {_pct(pick[metric])}{cost(pick)}")
+    print(f"best single model: {next(iter(single['models'].values()))}, {metric} {_pct(single[metric])}{cost(single)}")
+    for stage in record["stages"]:
+        faults = (pick["first_fault"] or {}).get(stage, 0)
+        print(f"  {stage}: {pick['models'][stage]}, right {_pct((pick['by_stage'] or {}).get(stage))}, "
+              f"first to fail in {faults} wrong answers")
+    for row in record["ceiling"]:
+        print(f"  if {row['stage']} were perfect: {metric} {_pct(row[metric])}")
+
+
 def _dispatch(args) -> int:
     if args.cmd == "init":
         dest = init_host(Path(args.host), Path(args.out) if args.out else None)
@@ -68,6 +88,8 @@ def _dispatch(args) -> int:
         record = compare(cfg, offline=args.offline, items=args.items, limit=args.limit, arms=arms, use_cache=not args.no_cache)
         pick = record["pick"]
         print(f"picked {pick['agent']} / {pick['arm']} ({pick['outcome']})")
+        if cfg.pipeline:
+            _print_pipeline(record)
         print(f"pinned {cfg.pinned_path}")
         return 0
 

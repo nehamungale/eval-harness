@@ -22,6 +22,8 @@ SAFE_RUN_FIELDS = (
     "tokens_in",
     "tokens_out",
     "by_gen",
+    "by_stage",
+    "first_fault",
     "plan_hash",
     "seed",
 )
@@ -140,6 +142,8 @@ def make_handler(cfg: LabConfig):
                 return self._json(_read_json(cfg.workdir / "selection.json") or {})
             if parsed.path == "/api/picked":
                 return self._json(_read_json(cfg.workdir / "selection.json") or {})
+            if parsed.path == "/api/pipeline":
+                return self._json(_read_json(cfg.workdir / "pipeline.json") or {})
             if parsed.path == "/api/runs":
                 return self._json(observe_payload(cfg)["runs"])
             if parsed.path.startswith("/api/run/"):

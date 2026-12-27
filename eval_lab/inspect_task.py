@@ -12,6 +12,7 @@ from inspect_ai.solver import Generate, TaskState, solver
 
 from .binding import Binding
 from .pairs import pair_consistency
+from .rows import run_and_grade
 from .safety import slug
 
 
@@ -60,29 +61,12 @@ def host_solver(binding: Binding, agent_spec: str, arm: str, settings: dict, on_
     def solve_with_host():
         async def solve(state: TaskState, generate: Generate) -> TaskState:
             case = state.metadata["item"]
-            agent = binding.make_agent(agent_spec)
-            plan = binding.load_plan(arm)
-            result = binding.run_case(case, agent=agent, plan=plan, settings=settings)
-            output = result.get("output") or result
-            extra = result.get("extra") or {}
-            graded = binding.grade(case, output, extra)
-            row = {
-                "item": case["id"],
-                "pair": case.get("pair"),
-                "gen": case.get("gen"),
-                "variant": case.get("variant"),
-                "matter": case.get("matter"),
-                **graded,
-                "usage": result.get("usage") or {},
-                "output": output,
-                "extra": extra,
-            }
+            row = run_and_grade(binding, case, agent_spec, binding.load_plan(arm), settings)
             if on_result:
                 on_result(row)
-            completion = json.dumps(output, default=str)
+            completion = json.dumps(row["output"], default=str)
             state.output = ModelOutput.from_content(model=agent_spec, content=completion)
-            state.metadata["host_result"] = result
-            state.metadata["graded"] = graded
+            state.metadata["graded"] = {k: v for k, v in row.items() if k not in {"output", "extra"}}
             return state
         return solve
     return solve_with_host()
@@ -92,11 +76,7 @@ def host_scorer(binding: Binding):
     @scorer(metrics=[accuracy(), pair_consistency_metric(), grouped(accuracy(), "gen")])
     def grade_with_host():
         async def score(state: TaskState, target: Target):
-            graded = state.metadata.get("graded")
-            if not graded:
-                case = state.metadata["item"]
-                result = state.metadata.get("host_result") or {}
-                graded = binding.grade(case, result.get("output") or {}, result.get("extra") or {})
+            graded = state.metadata["graded"]
             return Score(
                 value=1.0 if graded.get("correct") else 0.0,
                 answer=str(graded.get("answer")),

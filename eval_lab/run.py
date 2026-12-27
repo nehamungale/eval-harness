@@ -28,6 +28,7 @@ from .provenance import (
     host_fingerprint,
     module_hash,
 )
+from .rows import run_and_grade
 from .safety import contained_path, slug, validate_arm
 
 
@@ -150,7 +151,6 @@ def run_arm(
         **provenance,
     )
 
-    tokens_in = tokens_out = 0
     t0 = time.time()
 
     def key_for(case: dict) -> str:
@@ -159,25 +159,7 @@ def run_arm(
         return cache_key(agent_spec, prompt, settings, phash, extra=_cache_extra(case, arm, fingerprints))
 
     def compute_case(case: dict) -> dict:
-        nonlocal tokens_in, tokens_out
-        agent = binding.make_agent(agent_spec)
-        result = binding.run_case(case, agent=agent, plan=plan, settings=settings)
-        output = result.get("output") or {}
-        extra = result.get("extra") or {}
-        graded = binding.grade(case, output, extra)
-        usage = result.get("usage") or {}
-        tokens_in += int(usage.get("in") or 0)
-        tokens_out += int(usage.get("out") or 0)
-        row = {
-            "item": case["id"],
-            "pair": case.get("pair"),
-            "gen": case.get("gen"),
-            "variant": case.get("variant"),
-            "matter": case.get("matter"),
-            **graded,
-            "usage": usage,
-            "output": output,
-        }
+        row = run_and_grade(binding, case, agent_spec, plan, settings)
         if use_cache:
             cache.set(key_for(case), row)
         log("item_end", **{k: v for k, v in row.items() if k != "output"})

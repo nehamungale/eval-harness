@@ -102,9 +102,33 @@ Schedule:
 
 Every drop is logged with reason, paired evidence and tokens spent so far, counting every repeat. Token counts include results reused from the cache. Stage 0 thresholds live in `lab.yaml` under `compare.stage0` (`oracle_min`, `bait_max`).
 
+## Pipelines: features that feed each other
+
+When features run in a row, list them in `lab.yaml` and each can use its own model:
+
+```yaml
+pipeline:
+  stages: [triage, policy, decide]   # in run order; the last one gives the final answer
+  arm: direct                        # optional: the plan arm to run
+```
+
+`compare` then picks a model per stage, judged on the **end-to-end** score. It runs each model everywhere, then goes through the stages once, swapping in the other models one stage at a time. It keeps the cheapest mix that is not clearly worse than the best, runs it again to confirm, and pins it. This takes about stages × models runs, so it can miss a mix that only works when two stages change together.
+
+`compare` also reports, per stage, how often it was right, how many wrong answers started there, and (if the pick is not perfect) what the end-to-end score would be if that stage were perfect. `check` gates on the end-to-end score and names the stages that dropped.
+
+Try it with no keys: `python3 -m eval_lab --config examples/support-pipeline/lab.yaml compare`
+
+What the connector needs:
+
+- Call `agent.complete(system, user, case, stage)` with the stage name, so each call reaches that stage's model. A host that makes its own model calls can use `agent.spec_for(stage)`; it then reports no tokens per stage, and mixes are ranked by average list price.
+- Return `stages: {name: output}` from `run_case`, and give cases `expected_steps: {name: {field: value}}`. For looser grading, define `grade_stage(case, stage, output)` returning true, false, or None for "not graded".
+- Candidate `price` is dollars per million tokens.
+
+A mix is an ordinary agent spec, so it also works with `run --agent "pipeline:*=openai:gpt-5.5,triage=openai:gpt-5.4-mini"`. `packs/legal/pipeline.yaml` treats legal-eval's `fixed_plan` steps as stages.
+
 ## UI
 
-`./lab.sh` serves Observe (runs, scores, regressions), Compare, and How it was picked (funnel, head-to-head grid, scores by trap kind, spend vs running everything). The server binds `127.0.0.1` only, rejects unexpected `Host` headers, and serves summary fields rather than per-item model outputs.
+`./lab.sh` serves Observe (runs, scores, regressions), Compare, Pipeline (combined score, stage by stage, mixes tried), and How it was picked (funnel, head-to-head grid, scores by trap kind, spend vs running everything). The server binds `127.0.0.1` only, rejects unexpected `Host` headers, and serves summary fields rather than per-item model outputs.
 
 ## Security and reproducibility
 
@@ -121,3 +145,4 @@ Every drop is logged with reason, paired evidence and tokens spent so far, count
 - `packs/legal/` legal-eval pack (perturbation edits, host adapter)
 - `packs/toy/` toy binding
 - `examples/toy-agent/` fixture host
+- `examples/support-pipeline/` three-stage pipeline that runs with no keys
