@@ -118,24 +118,17 @@ def stage_candidates(cfg_pipeline: dict, stage: str, default: list[str]) -> list
     return default
 
 
-def cost_per_1000(summary: dict, prices: dict[str, float]) -> float | None:
-    """Measured cost of 1,000 cases, with prices in dollars per million tokens. None if no tokens were reported."""
-    models = parse_spec(summary["agent"])
-    dollars = tokens = 0.0
-    for stage, n in (summary.get("stage_tokens") or {}).items():
-        tokens += n
-        dollars += n * prices.get(models.get(stage) or models.get(ANY) or "", 0.0) / 1e6
-    return dollars / max(1, summary["n_items"]) * 1000 if tokens else None
-
-
-def set_prices(rows: list[dict], prices: dict[str, float]) -> None:
+def set_prices(rows: list[dict], prices) -> None:
     """Rank by measured cost. If any paid run reported no tokens, rank every run by average list price instead."""
     def list_price(row):
         models = parse_spec(row["agent"]).values()
-        return sum(prices.get(m, 0.0) for m in models) / len(models)
+        return sum(prices.blended(m) for m in models) / len(models)
 
     for row in rows:
-        row["cost_per_1000"] = cost_per_1000(row, prices)
+        used = row.get("stage_usage") or {}
+        row["cost_per_1000"] = None
+        if any(u["in"] or u["out"] for u in used.values()):
+            row["cost_per_1000"] = prices.spec_cost(row["agent"], {}, used) / max(1, row["n_items"]) * 1000
     measured = all(row["cost_per_1000"] is not None or list_price(row) == 0 for row in rows)
     for row in rows:
         row["price"] = (row["cost_per_1000"] or 0.0) if measured else list_price(row)
@@ -148,6 +141,7 @@ def run_pipeline_selection(
     rule: dict,
     run_fn: Callable[[str, dict], dict],
     perfect_stages: list[str],
+    prices,
     log_path=None,
     provenance: dict | None = None,
 ) -> dict:
@@ -165,7 +159,6 @@ def run_pipeline_selection(
     """
     stages = stage_ids(cfg_pipeline)
     ids = [c["id"] for c in candidates]
-    prices = {c["id"]: float(c.get("price") or 0) for c in candidates}
     metric = rule.get("metric", "pair_consistency")
     margin = int(rule.get("pair_margin", 2))
     rows: dict[str, dict] = {}
@@ -241,7 +234,7 @@ def run_pipeline_selection(
         else:
             status = "not picked: costs more or scores lower"
         keys = ("agent", "models", "tried", "accuracy", metric, "cost_per_1000", "by_stage", "first_fault",
-                "stage_tokens", "run_id")
+                "stage_usage", "run_id")
         return {**{k: row.get(k) for k in keys}, "status": status}
 
     record = {

@@ -24,3 +24,4 @@ def test_init_drafts_toy_fixture(tmp_path):
     text = (dest / "lab.yaml").read_text()
     assert "load_cases" in text
     assert (dest / "sample_cases.json").exists()
+    assert "lab --config" in (dest / "eval-check.yml").read_text()

@@ -4,8 +4,10 @@ from __future__ import annotations
 import yaml
 
 from .binding import Binding
+from .budget import Budget, make_budget
 from .config import LabConfig
 from .dotenv import load_dotenv
+from .log import write_json
 from .pipeline import run_pipeline_selection, stage_ids
 from .provenance import display_path
 from .run import collect_fingerprints, filter_cases, run_arm, versions
@@ -19,10 +21,32 @@ def _candidates(cfg: LabConfig, offline: bool) -> list[dict]:
     return list(cfg.compare.get("candidates") or DEFAULT_CANDIDATES)
 
 
-PINNED_PROVENANCE = ("config", "config_hash", "dataset_hash", "host", "host_kind", "git")
+def _pin(cfg: LabConfig, record: dict, arm: str, scores: dict, budget: Budget) -> dict:
+    """Save the pick. The file may be committed, so it holds no paths from this computer."""
+    pinned = {
+        "agent": record["pick"]["agent"],
+        "arm": arm,
+        "seed": cfg.seed,
+        "rule": record["rule"],
+        "picked_from": [c["id"] for c in record["candidates"]],
+        **scores,
+        "config_hash": record["config_hash"],
+        "dataset_hash": record["dataset_hash"],
+        "host_kind": record["host_kind"],
+        "commits": {name: info.get("commit") for name, info in record["git"].items()},
+        "offline": record["offline"],
+    }
+    # Scripted models only test the harness. They must not replace a committed pick.
+    path = cfg.workdir / "pinned.yaml" if record["offline"] else cfg.pinned_path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(pinned, sort_keys=False))
+    record["pinned"], record["pinned_to"] = pinned, str(path)
+    record["spent"] = budget.summary()
+    write_json(cfg.workdir / ("pipeline.json" if cfg.pipeline else "selection.json"), record)
+    return record
 
 
-def _compare_pipeline(cfg: LabConfig, candidates, cases, rule, run_fn, provenance, offline) -> dict:
+def _compare_pipeline(cfg: LabConfig, candidates, cases, rule, run_fn, provenance, offline, budget) -> dict:
     """Choose a model per stage, judged on the end-to-end score, and pin the whole mix."""
     stages = stage_ids(cfg.pipeline)
     if len(stages) < 2:
@@ -38,29 +62,16 @@ def _compare_pipeline(cfg: LabConfig, candidates, cases, rule, run_fn, provenanc
         rule=rule,
         run_fn=lambda agent, settings: run_fn(agent, arm, settings),
         perfect_stages=perfect,
-        log_path=cfg.workdir / "pipeline.json",
+        prices=budget.prices,
         provenance={**provenance, "offline": offline},
     )
-    pick = record["pick"]
-    pinned = {
-        "agent": pick["agent"],
-        "arm": arm,
-        "seed": cfg.seed,
-        "rule": rule,
-        "picked_from": [c["id"] for c in candidates],
-        record["metric"]: pick.get(record["metric"]),
-        "by_stage": pick["by_stage"],
-        "selection_log": display_path(cfg.workdir / "pipeline.json"),
-        **{k: provenance[k] for k in PINNED_PROVENANCE},
-        "offline": offline,
-    }
-    cfg.pinned_path.write_text(yaml.safe_dump(pinned, sort_keys=False))
-    record["pinned"] = pinned
-    return record
+    metric = record["metric"]
+    return _pin(cfg, record, arm, {metric: record["pick"][metric], "by_stage": record["pick"]["by_stage"]}, budget)
 
 
 def compare(cfg: LabConfig, *, offline: bool = False, items: str = "*", limit: int | None = None,
-            arms: list[str] | None = None, use_cache: bool = True) -> dict:
+            arms: list[str] | None = None, use_cache: bool = True,
+            max_dollars: float | None = None) -> dict:
     load_dotenv()
     binding = Binding(cfg)
     cases = filter_cases(binding.load_cases(), items, limit, cfg.dataset.get("split"))
@@ -76,12 +87,17 @@ def compare(cfg: LabConfig, *, offline: bool = False, items: str = "*", limit: i
     stage0 = dict(cfg.compare.get("stage0") or {})
     rule.setdefault("stage0", stage0)
     candidates = sorted(_candidates(cfg, offline), key=lambda c: c["id"])
+    budget = make_budget(cfg, max_dollars, candidates)
+    if budget.max_dollars is not None:
+        for c in candidates:
+            budget.check_priced(c["id"])
+    candidates = [{**c, "price": c.get("price", budget.prices.blended(c["id"]))} for c in candidates]
     fingerprints = collect_fingerprints(cfg, binding, cases)
 
     def run_fn(agent: str, arm: str, settings: dict) -> dict:
         return run_arm(
             cfg, binding, agent_spec=agent, arm=arm, cases=cases, settings=settings,
-            use_inspect=True, use_cache=use_cache,
+            use_inspect=True, use_cache=use_cache, budget=budget,
         )
 
     provenance = {
@@ -96,29 +112,14 @@ def compare(cfg: LabConfig, *, offline: bool = False, items: str = "*", limit: i
     }
 
     if cfg.pipeline:
-        return _compare_pipeline(cfg, candidates, cases, rule, run_fn, provenance, offline)
+        return _compare_pipeline(cfg, candidates, cases, rule, run_fn, provenance, offline, budget)
 
     record = run_selection(
         candidates=candidates,
         rule=rule,
         run_fn=run_fn,
-        log_path=cfg.workdir / "selection.json",
         offline=offline,
         provenance=provenance,
     )
     pick = record["pick"]
-    pinned = {
-        "agent": pick["agent"],
-        "arm": pick["arm"],
-        "seed": cfg.seed,
-        "rule": rule,
-        "picked_from": [c["id"] for c in candidates],
-        "pair_consistency": pick.get("pair_consistency"),
-        "selection_log": display_path(cfg.workdir / "selection.json"),
-        **{k: provenance[k] for k in PINNED_PROVENANCE},
-        "offline": offline,
-    }
-    cfg.workdir.mkdir(parents=True, exist_ok=True)
-    cfg.pinned_path.write_text(yaml.safe_dump(pinned, sort_keys=False))
-    record["pinned"] = pinned
-    return record
+    return _pin(cfg, record, pick["arm"], {"pair_consistency": pick.get("pair_consistency")}, budget)

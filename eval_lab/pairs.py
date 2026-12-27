@@ -85,7 +85,7 @@ def item_scores(results: list[dict]) -> dict[str, Any]:
     by_node: dict[str, list[bool]] = defaultdict(list)
     by_stage: dict[str, list[bool]] = defaultdict(list)
     first_fault: dict[str, int] = defaultdict(int)
-    stage_tokens: dict[str, int] = defaultdict(int)
+    stage_usage: dict[str, dict[str, int]] = defaultdict(lambda: {"in": 0, "out": 0})
     for row in results:
         by_gen[row.get("gen") or "unknown"].append(bool(row.get("correct")))
         extra = row.get("extra") or {}
@@ -97,14 +97,15 @@ def item_scores(results: list[dict]) -> dict[str, Any]:
         if stage_ok and not row.get("correct"):
             first_fault[next((s for s, ok in stage_ok.items() if not ok), "none flagged")] += 1
         for stage, used in (row.get("stage_usage") or {}).items():
-            stage_tokens[stage] += used["in"] + used["out"]
+            for key in ("in", "out"):
+                stage_usage[stage][key] += used[key]
     return {
         "accuracy": sum(bool(r.get("correct")) for r in results) / max(1, len(results)),
         "by_gen": {k: sum(v) / len(v) for k, v in by_gen.items()},
         "by_node": {k: sum(v) / len(v) for k, v in by_node.items()},
         "by_stage": {k: sum(v) / len(v) for k, v in by_stage.items()},
         "first_fault": dict(first_fault),
-        "stage_tokens": dict(stage_tokens),
+        "stage_usage": dict(stage_usage),
     }
 
 

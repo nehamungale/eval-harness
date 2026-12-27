@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import json
+import os
 
 import yaml
 
 from .binding import Binding
+from .budget import make_budget
 from .config import LabConfig
 from .run import filter_cases, run_arm
 
@@ -47,10 +49,31 @@ def previous_score(cfg: LabConfig, metric: str, pinned: dict | None = None) -> f
     return last.get(metric)
 
 
-def check(cfg: LabConfig, *, items: str = "*", limit: int | None = None, use_cache: bool = False) -> dict:
+def _write_github_summary(cfg: LabConfig, record: dict) -> None:
+    """In GitHub Actions, add the result to the page shown for the run."""
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    previous = record["pinned"].get(record["metric"])
+    lines = [
+        f"### {'Passed' if record['ok'] else 'Failed'}: {cfg.name}", "",
+        f"- Score: {record['score']:.0%}" + (f" (was {previous:.0%} when chosen)" if previous is not None else ""),
+        f"- Setup: `{record['pinned']['agent']}`, arm `{record['pinned']['arm']}`",
+        f"- Cost: ${record['spent']['dollars']:.2f}",
+        *(f"- {failure}" for failure in record["failures"]),
+    ]
+    if record["cases_changed"]:
+        lines.append("- The cases changed since this setup was chosen. Run `lab compare` again to choose on the new ones.")
+    with open(path, "a") as f:
+        f.write("\n".join(lines) + "\n\n")
+
+
+def check(cfg: LabConfig, *, items: str = "*", limit: int | None = None, use_cache: bool = False,
+          max_dollars: float | None = None) -> dict:
     pinned = load_pinned(cfg)
     binding = Binding(cfg)
     cases = filter_cases(binding.load_cases(), items, limit, cfg.dataset.get("split"))
+    budget = make_budget(cfg, max_dollars)
     summary = run_arm(
         cfg, binding,
         agent_spec=pinned["agent"],
@@ -59,6 +82,7 @@ def check(cfg: LabConfig, *, items: str = "*", limit: int | None = None, use_cac
         settings={"seed": pinned.get("seed", cfg.seed), "include_reasoning": True, "ranking": False},
         use_inspect=True,
         use_cache=use_cache,
+        budget=budget,
     )
     metric = (cfg.check.get("metric") or "pair_consistency")
     score = summary.get(metric)
@@ -95,12 +119,17 @@ def check(cfg: LabConfig, *, items: str = "*", limit: int | None = None, use_cac
         "pinned": pinned,
         "run_id": summary["run_id"],
         "ok": not failures,
+        "spent": budget.summary(),
+        # The pinned score came from other cases, so a change may be the cases and not the product.
+        "cases_changed": bool(items == "*" and not limit and pinned.get("dataset_hash")
+                              and pinned["dataset_hash"] != summary.get("dataset_hash")),
         "failures": failures,
     }
     cfg.workdir.mkdir(parents=True, exist_ok=True)
     with (cfg.workdir / "check_history.jsonl").open("a") as f:
         f.write(json.dumps(record, default=str) + "\n")
     (cfg.workdir / "last_check.json").write_text(json.dumps(record, indent=2, default=str))
+    _write_github_summary(cfg, record)
     if failures:
         raise CheckFailed("; ".join(failures))
     return record

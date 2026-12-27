@@ -17,12 +17,12 @@ from pathlib import Path
 
 
 DEFAULT_CANDIDATES = [
-    {"id": "anthropic:claude-opus-5-5", "tier": "top", "lab": "anthropic", "price": 4.0},
-    {"id": "anthropic:claude-haiku-5-5", "tier": "cheap", "lab": "anthropic", "price": 0.1},
-    {"id": "gemini:gemini-3.1-pro-preview", "tier": "top", "lab": "gemini", "price": 2.0},
-    {"id": "gemini:gemini-3.1-flash-lite", "tier": "cheap", "lab": "gemini", "price": 0.25},
-    {"id": "openai:gpt-5.5", "tier": "top", "lab": "openai", "price": 2.5},
-    {"id": "openai:gpt-5.4-mini", "tier": "cheap", "lab": "openai", "price": 0.4},
+    {"id": "anthropic:claude-opus-5-5", "tier": "top", "lab": "anthropic", "price_in": 4.0, "price_out": 20.0},
+    {"id": "anthropic:claude-haiku-5-5", "tier": "cheap", "lab": "anthropic", "price_in": 0.1, "price_out": 0.5},
+    {"id": "gemini:gemini-3.1-pro-preview", "tier": "top", "lab": "gemini", "price_in": 2.0, "price_out": 12.0},
+    {"id": "gemini:gemini-3.1-flash-lite", "tier": "cheap", "lab": "gemini", "price_in": 0.25, "price_out": 1.5},
+    {"id": "openai:gpt-5.5", "tier": "top", "lab": "openai", "price_in": 5.0, "price_out": 30.0},
+    {"id": "openai:gpt-5.4-mini", "tier": "cheap", "lab": "openai", "price_in": 0.75, "price_out": 4.5},
     {"id": "ollama:qwen3:8b", "tier": "local", "lab": "ollama", "price": 0.0},
 ]
 
@@ -223,9 +223,11 @@ def run_selection(
     bait_ok = bait_score <= bait_max
     evidence = {"oracle": oracle_score, "bait": bait_score, "oracle_min": oracle_min, "bait_max": bait_max}
     if not oracle_ok or not bait_ok:
-        slog.add(stage=0, decision="fail", reason="oracle/bait pipeline check failed", evidence=evidence)
-    else:
-        slog.add(stage=0, decision="pass", reason="oracle/bait pipeline check passed", evidence=evidence)
+        # Stop before any paid model runs: scores from a broken harness mean nothing.
+        raise ValueError(
+            f"harness check failed before any candidate ran: oracle scored {oracle_score} (needs {oracle_min} or more), "
+            f"bait scored {bait_score} (needs {bait_max} or less). Fix the cases or the connector first.")
+    slog.add(stage=0, decision="pass", reason="oracle/bait pipeline check passed", evidence=evidence)
 
     # Stage 1: every candidate, direct, once (adaptive repeats)
     stage1 = []

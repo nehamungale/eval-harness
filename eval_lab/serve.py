@@ -72,7 +72,7 @@ def observe_payload(cfg: LabConfig) -> dict:
     pinned = _read_json_yaml(cfg.pinned_path)
     if isinstance(pinned, dict):
         pinned = {"agent": pinned.get("agent"), "arm": pinned.get("arm")}
-    return {"runs": runs, "history": history, "pinned": pinned}
+    return {"project": cfg.name, "runs": runs, "history": history, "pinned": pinned}
 
 
 def _read_json_yaml(path: Path):

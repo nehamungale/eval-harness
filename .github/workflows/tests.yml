@@ -40,5 +40,8 @@ jobs:
           else
             echo "toy-agent-eval unavailable; toy tests will use the bundled fixture"
           fi
+      # Free: this example uses fake models. It fails if a change makes the committed setup score lower.
+      - name: Check the example pipeline against its committed setup
+        run: python -m eval_lab --config examples/support-pipeline/lab.yaml check
       - name: Run tests
         run: python -m pytest -q -rs

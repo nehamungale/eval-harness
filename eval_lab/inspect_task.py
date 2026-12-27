@@ -10,9 +10,7 @@ from inspect_ai.model import ModelOutput
 from inspect_ai.scorer import Score, Target, accuracy, grouped, metric, scorer
 from inspect_ai.solver import Generate, TaskState, solver
 
-from .binding import Binding
 from .pairs import pair_consistency
-from .rows import run_and_grade
 from .safety import slug
 
 
@@ -56,14 +54,12 @@ def pair_consistency_metric():
     return compute
 
 
-def host_solver(binding: Binding, agent_spec: str, arm: str, settings: dict, on_result: Callable[[dict], None] | None = None):
+def host_solver(agent_spec: str, run_one: Callable[[dict], dict]):
     @solver
     def solve_with_host():
         async def solve(state: TaskState, generate: Generate) -> TaskState:
             case = state.metadata["item"]
-            row = run_and_grade(binding, case, agent_spec, binding.load_plan(arm), settings)
-            if on_result:
-                on_result(row)
+            row = run_one(case)
             completion = json.dumps(row["output"], default=str)
             state.output = ModelOutput.from_content(model=agent_spec, content=completion)
             state.metadata["graded"] = {k: v for k, v in row.items() if k not in {"output", "extra"}}
@@ -72,7 +68,7 @@ def host_solver(binding: Binding, agent_spec: str, arm: str, settings: dict, on_
     return solve_with_host()
 
 
-def host_scorer(binding: Binding):
+def host_scorer():
     @scorer(metrics=[accuracy(), pair_consistency_metric(), grouped(accuracy(), "gen")])
     def grade_with_host():
         async def score(state: TaskState, target: Target):
@@ -86,19 +82,14 @@ def host_scorer(binding: Binding):
     return grade_with_host()
 
 
-def make_task(
-    binding: Binding,
-    cases: list[dict],
-    agent_spec: str,
-    arm: str,
-    settings: dict,
-    on_result: Callable[[dict], None] | None = None,
-) -> Task:
+def make_task(name: str, cases: list[dict], agent_spec: str, arm: str, settings: dict,
+              run_one: Callable[[dict], dict]) -> Task:
+    """An Inspect task over the cases. run_one runs and grades one case."""
     return Task(
         dataset=samples_from_cases(cases),
-        solver=host_solver(binding, agent_spec, arm, settings, on_result=on_result),
-        scorer=host_scorer(binding),
+        solver=host_solver(agent_spec, run_one),
+        scorer=host_scorer(),
         model=None,
-        name=f"{_safe_task_name(binding.cfg.name)}-{_safe_task_name(agent_spec)}-{_safe_task_name(arm)}",
+        name=f"{_safe_task_name(name)}-{_safe_task_name(agent_spec)}-{_safe_task_name(arm)}",
         metadata={"agent": agent_spec, "arm": arm, "settings": settings},
     )

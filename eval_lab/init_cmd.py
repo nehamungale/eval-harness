@@ -133,6 +133,8 @@ def init_host(host: Path, out_dir: Path | None = None) -> Path:
     (dest / "entrypoints.json").write_text(json.dumps(entrypoints, indent=2))
     (dest / "sample_cases.json").write_text(json.dumps(samples, indent=2))
     (dest / "grader_draft.py").write_text(draft_grader())
+    template = Path(__file__).resolve().parent / "templates" / "eval-check.yml"
+    (dest / "eval-check.yml").write_text(template.read_text())
     report = [
         f"# lab init draft for {host.name}",
         "",
@@ -143,6 +145,7 @@ def init_host(host: Path, out_dir: Path | None = None) -> Path:
         f"- Sample cases: {len(samples)}",
         "",
         "Assumed generic host protocol if those functions exist: load_cases, run_case, grade.",
+        "To run the check on every pull request, follow the notes at the top of eval-check.yml.",
         "legal-eval uses a pack adapter instead, because its runner is plan-oriented.",
     ]
     (dest / "REPORT.md").write_text("\n".join(report) + "\n")

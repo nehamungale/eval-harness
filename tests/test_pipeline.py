@@ -3,6 +3,7 @@ import json
 import pytest
 
 from eval_lab.binding import Binding
+from eval_lab.budget import Prices
 from eval_lab.check import CheckFailed, check
 from eval_lab.compare import compare
 from eval_lab.config import load_config
@@ -12,6 +13,7 @@ from eval_lab.run import run_arm
 from eval_lab.safety import slug
 
 DEMO = "examples/support-pipeline/lab.yaml"
+PRICES = Prices([{"id": "big", "price": 10}, {"id": "tiny", "price": 1}])
 BEST_MIX = {"triage": "demo:small", "policy": "demo:large", "decide": "demo:medium"}
 
 
@@ -19,6 +21,7 @@ BEST_MIX = {"triage": "demo:small", "policy": "demo:large", "decide": "demo:medi
 def demo(tmp_path):
     cfg = load_config(DEMO)
     cfg.workdir = tmp_path / "lab"
+    cfg.pin = None  # leave the committed pin alone
     return cfg
 
 
@@ -75,7 +78,7 @@ def test_blame_goes_to_the_stage_where_the_error_started(demo):
     # The large model decides correctly from what it is given, but is given four wrong policies.
     assert summary["by_stage"] == {"triage": 1.0, "policy": 0.75, "decide": 0.75}
     assert summary["first_fault"] == {"policy": 4}
-    assert summary["stage_tokens"] == {"triage": 16 * 220, "policy": 16 * 920, "decide": 16 * 420}
+    assert summary["stage_usage"]["policy"] == {"in": 16 * 900, "out": 16 * 20}
 
 
 def test_compare_finds_and_pins_the_cheapest_mix_that_holds_up(demo):
@@ -100,7 +103,7 @@ def test_check_names_the_stage_that_dropped(demo, monkeypatch):
 def _summary(agent, right, n=8):
     pairs = [{"pair": str(i), "consistent": i < right} for i in range(n)]
     return {"agent": agent, "arm": "direct", "pairs": pairs, "pair_consistency": right / n, "n_items": n,
-            "tokens_in": 10, "tokens_out": 0, "stage_tokens": {"a": 5, "b": 5}}
+            "tokens_in": 10, "tokens_out": 0, "stage_usage": {"a": {"in": 5, "out": 0}, "b": {"in": 5, "out": 0}}}
 
 
 def _select(score, **kwargs):
@@ -111,7 +114,7 @@ def _select(score, **kwargs):
 
     return run_pipeline_selection(
         cfg_pipeline={"stages": ["a", "b"]}, candidates=[{"id": "big", "price": 10}, {"id": "tiny", "price": 1}],
-        rule={"pair_margin": 1}, run_fn=run_fn, perfect_stages=["a", "b"], **kwargs)
+        rule={"pair_margin": 1}, run_fn=run_fn, perfect_stages=["a", "b"], prices=PRICES, **kwargs)
 
 
 def test_mix_that_fails_its_second_run_falls_back_to_one_model():
@@ -140,13 +143,13 @@ def test_failed_harness_check_stops_before_any_candidate_runs():
 
     with pytest.raises(ValueError, match="harness check failed"):
         run_pipeline_selection(cfg_pipeline={"stages": ["a", "b"]}, candidates=[{"id": "big"}], rule={},
-                               run_fn=run_fn, perfect_stages=[])
+                               run_fn=run_fn, perfect_stages=[], prices=PRICES)
     assert len(seen) == 2
 
 
 def test_list_price_is_used_for_all_when_a_paid_run_has_no_tokens():
-    rows = [_summary("pipeline:a=big,b=tiny", 8), {**_summary("pipeline:a=tiny,b=tiny", 8), "stage_tokens": {}}]
-    set_prices(rows, {"big": 10, "tiny": 1})
+    rows = [_summary("pipeline:a=big,b=tiny", 8), {**_summary("pipeline:a=tiny,b=tiny", 8), "stage_usage": {}}]
+    set_prices(rows, PRICES)
     assert [r["price"] for r in rows] == [5.5, 1.0]
 
 
