@@ -103,6 +103,11 @@ class LabConfig:
         return self.dir / self.pin if self.pin else self.workdir / "pinned.yaml"
 
     @property
+    def saved_cases_path(self) -> Path:
+        """Failures saved as must-pass cases, kept in Git next to the config."""
+        return self.dir / (self.data.get("saved_cases") or "saved_cases.json")
+
+    @property
     def inspect_log_dir(self) -> Path:
         return self.workdir / "inspect"
 

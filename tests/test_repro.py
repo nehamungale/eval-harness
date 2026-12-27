@@ -135,11 +135,9 @@ def test_check_fails_when_score_drops(tmp_path, monkeypatch):
     assert first["previous"] is None
 
     def low_score(*args, **kwargs):
-        return {
-            "run_id": "drop-run",
-            "pair_consistency": 0.5,
-            "accuracy": 0.5,
-        }
+        summary = run_arm(*args, **kwargs)
+        summary["results"] = [{**r, "correct": False, "answer": "wrong"} for r in summary["results"]]
+        return summary
 
     monkeypatch.setattr("eval_lab.check.run_arm", low_score)
     with pytest.raises(CheckFailed):

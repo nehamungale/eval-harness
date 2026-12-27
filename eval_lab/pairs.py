@@ -124,10 +124,15 @@ def majority_vote(runs: list[dict]) -> dict:
         top = max(votes, key=votes.count)  # max keeps the first of equals
         results.append(rows[votes.index(top)])
 
+    return rescore(runs[-1], results)
+
+
+def rescore(summary: dict, results: list[dict]) -> dict:
+    """The summary with its rows replaced and every score worked out again."""
     by_pair: dict[str, list[dict]] = defaultdict(list)
     for row in results:
         by_pair[str(row.get("pair"))].append(row)
-    merged = dict(runs[-1])
+    merged = dict(summary)
     pairs = [
         {**p, **score_rows(p["relation"], by_pair[str(p["pair"])])}
         for p in merged.get("pairs") or []
@@ -141,3 +146,34 @@ def majority_vote(runs: list[dict]) -> dict:
         **item_scores(results),
     )
     return merged
+
+
+def repeat_until_decided(run_once, cases: list[dict], repeats: int, passes: int) -> dict:
+    """Run each case up to `repeats` times. It counts as right once it is right `passes` times.
+
+    A case stops early when more runs could not change the outcome. Each row
+    gets right_runs: [times right, times run].
+    """
+    if not 1 <= passes <= repeats:
+        raise ValueError(f"check.passes must be between 1 and check.repeats ({repeats}), not {passes}")
+    rows: dict[str, list[dict]] = {c["id"]: [] for c in cases}
+    first, todo, run_ids = None, cases, []
+    for attempt in range(repeats):
+        summary = run_once(todo, attempt)
+        first = first or summary
+        run_ids.append(summary["run_id"])
+        for row in summary["results"]:
+            rows[row["item"]].append(row)
+
+        def undecided(case: dict) -> bool:
+            right = sum(bool(r["correct"]) for r in rows[case["id"]])
+            return right < passes <= right + repeats - attempt - 1
+        todo = [c for c in todo if undecided(c)]
+        if not todo:
+            break
+    results = []
+    for tries in rows.values():
+        right = sum(bool(r["correct"]) for r in tries)
+        shown = next(r for r in tries if bool(r["correct"]) == (right >= passes))
+        results.append({**shown, "right_runs": [right, len(tries)]})
+    return {**rescore(first, results), "run_ids": run_ids}

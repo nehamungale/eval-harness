@@ -109,6 +109,36 @@ It counts new model calls in that command, not cached results, and stops before 
 1. Set `pin: pinned.yaml` in `lab.yaml`. `compare` then writes the chosen setup next to the config; commit it. `compare --offline` never overwrites it.
 2. Copy `eval_lab/templates/eval-check.yml` to `.github/workflows/` in the product's repository and follow the notes at the top. `init` puts a copy with its drafts.
 
+### Must-pass cases
+
+The score can hide a swap: one case breaks, another starts passing, and nothing moves. A must-pass case fails `check` on its own. Mark the product's own cases with `"must_pass": true`, or by id in `lab.yaml`:
+
+```yaml
+check:
+  must_pass: ["refund-*"]
+  repeats: 3   # run each case up to 3 times
+  passes: 2    # right in 2 is right; the third run happens only on a split
+```
+
+With `repeats` set, one unlucky answer does not block a pull request. Most cases take two runs, so budget for about twice the cost. The default is one run.
+
+### Save a real failure
+
+Have the product log what it was given and what it answered, one JSON object per line. `case` holds every field your `run_case` and `grade` read:
+
+```json
+{"id": "r-812", "case": {"input": "I bought it 31 days ago."}, "output": {"answer": "refund"}}
+```
+
+```
+lab save-failure log.jsonl --id r-812 --replace "Acme Ltd=the buyer"
+lab accept-case .lab/drafts/saved-1a2b3c4d.yaml
+```
+
+`save-failure` writes a draft and changes nothing else. It replaces emails, links, long numbers and the names you give; **it cannot find other names or addresses, so read the draft**. It suggests a twin by doubling the first quantity in the question, or leaves a copy for you to change. `accept-case` refuses until a person has filled in the right answers and confirmed both checks, then adds the case to `saved_cases.json` next to `lab.yaml`. Commit that file.
+
+Saved cases run after the main ones and do not count towards the score, so adding one does not shift the baseline. `compare` warns if its pick gets one wrong.
+
 The workflow runs `check` for every `evals/*/lab.yaml` and shows each score and cost on the run's summary page. `max_drop: 0` fails on any drop; with real models allow a little, for example `max_drop: 0.05`, because their answers vary.
 
 ## Selection rule

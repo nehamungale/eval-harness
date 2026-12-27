@@ -68,6 +68,8 @@ def observe_payload(cfg: LabConfig) -> dict:
                 "previous": row.get("previous"),
                 "ok": row.get("ok"),
                 "failures": row.get("failures"),
+                "must_pass": row.get("must_pass") or [],
+                "unsteady": row.get("unsteady") or [],
             })
     pinned = _read_json_yaml(cfg.pinned_path)
     if isinstance(pinned, dict):
