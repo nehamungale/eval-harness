@@ -4,7 +4,7 @@ from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 
 from eval_lab.config import load_config
-from eval_lab.serve import make_handler
+from eval_lab.serve import counts, make_handler
 
 
 def _serve(cfg):
@@ -79,3 +79,20 @@ def test_run_endpoint_filters_summary_fields(tmp_path):
         assert "MODEL_OUTPUT" not in json.dumps(payload)
     finally:
         httpd.shutdown()
+
+
+def test_counts_behind_each_score(tmp_path):
+    cfg = load_config("packs/toy/lab.yaml")
+    cfg.workdir = tmp_path
+    (tmp_path / "runs").mkdir()
+    (tmp_path / "runs" / "demo.summary.json").write_text(json.dumps({
+        "pairs": [{"consistent": True}, {"consistent": False}],
+        "results": [
+            {"correct": True, "stage_ok": {"a": True, "b": True}},
+            {"correct": True, "stage_ok": {"a": True, "b": False}},
+            {"correct": False, "stage_ok": {"a": False}},
+        ],
+    }))
+    assert counts(cfg, "demo", "pair_consistency") == {"final": [1, 2], "stages": {"a": [2, 3], "b": [1, 2]}}
+    assert counts(cfg, "demo", "accuracy")["final"] == [2, 3]
+    assert counts(cfg, "gone", "accuracy") == {} == counts(cfg, "../demo", "accuracy")
