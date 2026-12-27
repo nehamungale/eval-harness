@@ -165,7 +165,18 @@ def run_case(case: dict, *, agent, plan: dict, settings: dict) -> dict:
         out = dict(out)
         out.pop("reasoning", None)
     usage = getattr(agent, "usage", {"in": 0, "out": 0})
-    return {"output": out or {}, "extra": extra or {}, "usage": usage, "events": log.events}
+    return {"output": out or {}, "extra": extra or {}, "usage": usage, "events": log.events,
+            "stage_ok": _stage_ok(case, out or {}, extra or {}, log.events)}
+
+
+def _stage_ok(case: dict, out: dict, extra: dict, events: list[dict]) -> dict:
+    """Which plan steps passed the host's own contracts. The draft is judged on the answer itself."""
+    final = {e["node"]: e["to"] for e in events if e["type"] == "node"}
+    ok = {node: state == "done" for node, state in final.items()
+          if node not in {"answer", "check"} and state != "skipped"}
+    if ok.get("draft"):
+        ok["draft"] = bool(grade(case, out, extra)["correct"])
+    return ok
 
 
 def grade(case: dict, output: dict, extra: dict | None = None) -> dict:

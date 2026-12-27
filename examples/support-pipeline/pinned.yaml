@@ -1,0 +1,28 @@
+agent: pipeline:triage=demo:small,policy=demo:large,decide=demo:medium
+arm: direct
+seed: 0
+rule:
+  metric: pair_consistency
+  pair_margin: 1
+  plan_arms:
+  - fixed_plan
+  framing_screen: 0.0
+  stage0:
+    oracle_min: 0.99
+    bait_max: 0.2
+picked_from:
+- demo:large
+- demo:medium
+- demo:small
+pair_consistency: 1.0
+by_stage:
+  triage: 1.0
+  policy: 1.0
+  decide: 1.0
+config_hash: 6d79866381745679b409de0ed69388eda606f3f455f60a4f9ce39ad8a624b77d
+dataset_hash: a4ba06785957c14aaf5d922ba6f83c4b20164471fb4fa62a3e694cef6ab4783d
+host_kind: config
+commits:
+  harness: 5a692a3c711c184d281115fc6aa481b888b157eb
+  host: 5a692a3c711c184d281115fc6aa481b888b157eb
+offline: false

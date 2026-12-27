@@ -23,7 +23,7 @@ lab = "eval_lab.cli:main"
 include = ["eval_lab*", "packs*"]
 
 [tool.setuptools.package-data]
-eval_lab = ["ui/*"]
+eval_lab = ["ui/*", "templates/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

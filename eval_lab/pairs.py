@@ -76,18 +76,36 @@ def pair_consistency(items: list[dict], results: list[dict], pair_key: str = "pa
 
 
 def item_scores(results: list[dict]) -> dict[str, Any]:
-    """Scores that need only the graded rows: accuracy, per generator, per plan node."""
+    """Scores that need only the graded rows: accuracy, per generator, per plan node, per stage.
+
+    first_fault counts, over wrong answers only, the earliest stage that was wrong.
+    "none flagged" means every graded stage was right and the answer still was not.
+    """
     by_gen: dict[str, list[bool]] = defaultdict(list)
     by_node: dict[str, list[bool]] = defaultdict(list)
+    by_stage: dict[str, list[bool]] = defaultdict(list)
+    first_fault: dict[str, int] = defaultdict(int)
+    stage_usage: dict[str, dict[str, int]] = defaultdict(lambda: {"in": 0, "out": 0})
     for row in results:
         by_gen[row.get("gen") or "unknown"].append(bool(row.get("correct")))
         extra = row.get("extra") or {}
         if "frame_ok" in extra:
             by_node["frame"].append(bool(extra.get("frame_ok")))
+        stage_ok = row.get("stage_ok") or {}
+        for stage, ok in stage_ok.items():
+            by_stage[stage].append(ok)
+        if stage_ok and not row.get("correct"):
+            first_fault[next((s for s, ok in stage_ok.items() if not ok), "none flagged")] += 1
+        for stage, used in (row.get("stage_usage") or {}).items():
+            for key in ("in", "out"):
+                stage_usage[stage][key] += used[key]
     return {
         "accuracy": sum(bool(r.get("correct")) for r in results) / max(1, len(results)),
         "by_gen": {k: sum(v) / len(v) for k, v in by_gen.items()},
         "by_node": {k: sum(v) / len(v) for k, v in by_node.items()},
+        "by_stage": {k: sum(v) / len(v) for k, v in by_stage.items()},
+        "first_fault": dict(first_fault),
+        "stage_usage": dict(stage_usage),
     }
 
 

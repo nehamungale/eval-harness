@@ -4,11 +4,13 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from .budget import BudgetExceeded, make_budget
 from .check import CheckFailed, check
 from .compare import compare
 from .config import load_config
 from .dotenv import load_dotenv
 from .init_cmd import init_host
+from .providers import ProviderError
 from .safety import validate_arm
 from .serve import serve
 
@@ -46,6 +48,9 @@ def main(argv: list[str] | None = None) -> int:
     p_srv.add_argument("--port", type=int, default=8766)
     p_srv.add_argument("--host", default="127.0.0.1")
 
+    for p in (p_cmp, p_chk, p_run):
+        p.add_argument("--max-dollars", type=float, help="stop before new spending passes this; replaces budget.max_dollars")
+
     args = ap.parse_args(argv)
 
     try:
@@ -53,6 +58,32 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         print(exc)
         return 2
+    except (ProviderError, BudgetExceeded) as exc:
+        print(exc)
+        saves = getattr(args, "cache", False) or not getattr(args, "no_cache", True)
+        print("Finished cases are saved. Run the same command again to carry on from here." if saves
+              else "Nothing was saved. Run the same command again to start over.")
+        return 3
+
+
+def _pct(value: float | None) -> str:
+    return "n/a" if value is None else f"{value:.0%}"
+
+
+def _print_pipeline(record: dict) -> None:
+    metric, single, pick = record["metric"], record["best_single_model"], record["pick"]
+
+    def cost(row):
+        return "" if row["cost_per_1000"] is None else f", ${row['cost_per_1000']:.2f} per 1,000 cases"
+
+    print(f"end to end: {metric} {_pct(pick[metric])}{cost(pick)}")
+    print(f"best single model: {next(iter(single['models'].values()))}, {metric} {_pct(single[metric])}{cost(single)}")
+    for stage in record["stages"]:
+        faults = (pick["first_fault"] or {}).get(stage, 0)
+        print(f"  {stage}: {pick['models'][stage]}, right {_pct((pick['by_stage'] or {}).get(stage))}, "
+              f"first to fail in {faults} wrong answers")
+    for row in record["ceiling"]:
+        print(f"  if {row['stage']} were perfect: {metric} {_pct(row[metric])}")
 
 
 def _dispatch(args) -> int:
@@ -65,19 +96,25 @@ def _dispatch(args) -> int:
 
     if args.cmd == "compare":
         arms = [validate_arm(a) for a in args.arms] if args.arms else None
-        record = compare(cfg, offline=args.offline, items=args.items, limit=args.limit, arms=arms, use_cache=not args.no_cache)
+        record = compare(cfg, offline=args.offline, items=args.items, limit=args.limit, arms=arms,
+                         use_cache=not args.no_cache, max_dollars=args.max_dollars)
         pick = record["pick"]
         print(f"picked {pick['agent']} / {pick['arm']} ({pick['outcome']})")
-        print(f"pinned {cfg.pinned_path}")
+        if cfg.pipeline:
+            _print_pipeline(record)
+        print(f"pinned {record['pinned_to']}")
+        print(f"new spending: ${record['spent']['dollars']:.2f}")
         return 0
 
     if args.cmd == "check":
         try:
-            record = check(cfg, items=args.items, limit=args.limit, use_cache=args.cache)
+            record = check(cfg, items=args.items, limit=args.limit, use_cache=args.cache, max_dollars=args.max_dollars)
         except CheckFailed as e:
             print(f"check failed: {e}")
             return 1
         print(f"check ok: {record['metric']}={record['score']}")
+        if record["cases_changed"]:
+            print("note: the cases changed since this setup was chosen; run compare again to choose on the new ones")
         return 0
 
     if args.cmd == "run":
@@ -85,13 +122,14 @@ def _dispatch(args) -> int:
         from .run import filter_cases, run_arm
         binding = Binding(cfg)
         cases = filter_cases(binding.load_cases(), args.items, args.limit, cfg.dataset.get("split"))
+        budget = make_budget(cfg, args.max_dollars)
         summary = run_arm(
             cfg, binding, agent_spec=args.agent, arm=validate_arm(args.arm), cases=cases,
-            use_cache=not args.no_cache,
+            use_cache=not args.no_cache, budget=budget,
         )
         twin = summary.get("pair_consistency")
         twin_s = "n/a" if twin is None else f"{twin:.0%}"
-        print(f"{summary['run_id']}: accuracy {summary['accuracy']:.0%}, pair consistency {twin_s}")
+        print(f"{summary['run_id']}: accuracy {summary['accuracy']:.0%}, pair consistency {twin_s}, new spending ${budget.dollars:.2f}")
         return 0
 
     if args.cmd == "serve":

@@ -80,6 +80,8 @@ class LabConfig:
         self.grader = data.get("grader") or {}
         self.metrics = data.get("metrics") or {}
         self.compare = data.get("compare") or {}
+        self.pin = data.get("pin")
+        self.pipeline = data.get("pipeline") or {}
         self.check = data.get("check") or {}
         self.providers = data.get("providers") or {}
         self.ui = data.get("ui") or {}
@@ -97,7 +99,8 @@ class LabConfig:
 
     @property
     def pinned_path(self) -> Path:
-        return self.workdir / "pinned.yaml"
+        """Where the chosen setup lives. Set `pin` in lab.yaml to keep it in Git, next to the config."""
+        return self.dir / self.pin if self.pin else self.workdir / "pinned.yaml"
 
     @property
     def inspect_log_dir(self) -> Path:

@@ -14,6 +14,7 @@ from inspect_ai import eval as inspect_eval
 
 from . import __version__
 from .binding import Binding
+from .budget import Budget
 from .cache import ResultCache, cache_key
 from .config import LabConfig
 from .inspect_task import make_task
@@ -28,6 +29,7 @@ from .provenance import (
     host_fingerprint,
     module_hash,
 )
+from .rows import run_and_grade
 from .safety import contained_path, slug, validate_arm
 
 
@@ -110,6 +112,7 @@ def run_arm(
     use_inspect: bool = True,
     cache: ResultCache | None = None,
     use_cache: bool = True,
+    budget: Budget | None = None,
 ) -> dict:
     arm = validate_arm(arm)
     settings = dict(settings or {})
@@ -150,7 +153,6 @@ def run_arm(
         **provenance,
     )
 
-    tokens_in = tokens_out = 0
     t0 = time.time()
 
     def key_for(case: dict) -> str:
@@ -158,55 +160,45 @@ def run_arm(
         prompt = json.dumps(parts, sort_keys=True, default=str)
         return cache_key(agent_spec, prompt, settings, phash, extra=_cache_extra(case, arm, fingerprints))
 
-    def compute_case(case: dict) -> dict:
-        nonlocal tokens_in, tokens_out
-        agent = binding.make_agent(agent_spec)
-        result = binding.run_case(case, agent=agent, plan=plan, settings=settings)
-        output = result.get("output") or {}
-        extra = result.get("extra") or {}
-        graded = binding.grade(case, output, extra)
-        usage = result.get("usage") or {}
-        tokens_in += int(usage.get("in") or 0)
-        tokens_out += int(usage.get("out") or 0)
-        row = {
-            "item": case["id"],
-            "pair": case.get("pair"),
-            "gen": case.get("gen"),
-            "variant": case.get("variant"),
-            "matter": case.get("matter"),
-            **graded,
-            "usage": usage,
-            "output": output,
-        }
+    failures: list[Exception] = []
+
+    def run_one(case: dict) -> dict:
+        if failures:
+            raise failures[0]  # Inspect still starts the remaining cases; do not call the model for them
+        try:
+            if budget:
+                budget.before(agent_spec)
+            row = run_and_grade(binding, case, agent_spec, plan, settings)
+        except Exception as exc:
+            failures.append(exc)
+            raise
+        if budget:
+            budget.after(agent_spec, row)
         if use_cache:
             cache.set(key_for(case), row)
+        fresh[case["id"]] = row
+        return row
+
+    def compute_case(case: dict) -> dict:
+        row = run_one(case)
         log("item_end", **{k: v for k, v in row.items() if k != "output"})
         return row
 
+    # Rows computed by the Inspect pass, reused below so no case runs twice.
+    fresh: dict[str, dict] = {}
     pre_cached: set[str] = set()
     if use_cache:
         for case in cases:
             if cache.get(key_for(case)) is not None:
                 pre_cached.add(case["id"])
 
-    # Rows computed by the Inspect pass, reused below so no case runs twice.
-    fresh: dict[str, dict] = {}
-
     if use_inspect:
-        def on_result(row: dict) -> None:
-            fresh[row["item"]] = row
-            if not use_cache:
-                return
-            case_id = row["item"]
-            case = next(c for c in cases if c["id"] == case_id)
-            cache.set(key_for(case), row)
-
         missing = []
         for case in cases:
             if not use_cache or cache.get(key_for(case)) is None:
                 missing.append(case)
         if missing:
-            task = make_task(binding, missing, agent_spec, arm, settings, on_result=on_result)
+            task = make_task(cfg.name, missing, agent_spec, arm, settings, run_one)
             inspect_eval(
                 task,
                 model=None,
@@ -214,6 +206,12 @@ def run_arm(
                 log_dir=str(cfg.inspect_log_dir),
                 cache=True,
             )
+            if failures:
+                # Inspect records the error and returns. Stop here: carrying on would call
+                # the same failing model again for every case that is left.
+                log("run_error", error=str(failures[0]), finished=len(fresh), n_items=len(cases))
+                log.close()
+                raise failures[0]
 
     results = []
     collected: dict[str, dict] = {}

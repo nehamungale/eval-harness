@@ -8,18 +8,20 @@
 </head>
 <body>
 <header>
-  <b>Eval lab</b>
-  <nav>
-    <button data-tab="observe" aria-selected="true">Observe</button>
-    <button data-tab="compare">Compare</button>
-    <button data-tab="picked">How it was picked</button>
+  <div class="brand"><b>Eval lab</b><span id="project"></span></div>
+  <nav role="tablist" aria-label="Pages">
+    <button role="tab" data-tab="observe" aria-selected="true">Runs</button>
+    <button role="tab" data-tab="compare" aria-selected="false">Compare</button>
+    <button role="tab" data-tab="pipeline" aria-selected="false">Pipeline</button>
+    <button role="tab" data-tab="picked" aria-selected="false">How it was picked</button>
   </nav>
-  <span class="mute" id="status">local only</span>
+  <span class="pill" id="pill"><i></i><span id="status">Loading</span></span>
 </header>
 <main>
-  <section id="observe"></section>
-  <section id="compare" hidden></section>
-  <section id="picked" hidden></section>
+  <section id="observe" role="tabpanel"></section>
+  <section id="compare" role="tabpanel" hidden></section>
+  <section id="pipeline" role="tabpanel" hidden></section>
+  <section id="picked" role="tabpanel" hidden></section>
 </main>
 <script src="/lab.js"></script>
 </body>

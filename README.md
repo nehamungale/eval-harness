@@ -90,21 +90,66 @@ Each case needs `id`, `question` or `input`, `expected`, and for pairs `pair`, `
 
 The host has no grader. `packs.toy.target` calls those functions and grades `answer` against `expected`. A malformed model reply comes back as `answer: null` with an `error` and counts as wrong. Token counts come from the host's `usage`. Host resolution order is: `TOY_AGENT_PATH`, then `lab.yaml` `host.path`, then a sibling `../toy-agent-eval` checkout, then the bundled `examples/toy-agent` fixture. Falling back to the fixture prints a warning. The run summary records the resolved host path and whether the real host or the fixture was used.
 
+## Failed calls and spending
+
+**Retries.** Rate limits (429), timeouts, dropped connections and server errors are tried up to 5 times, waiting longer each time or as long as the provider asks (up to 2 minutes). Other errors, such as a bad key, stop at once. If a call still fails, the command exits with code 3. Finished cases are saved, so running the same `run` or `compare` again carries on from there (not with `--no-cache`; `check` starts over unless you pass `--cache`). A host that makes its own model calls handles its own retries.
+
+**Spending limit.** Set a limit in `lab.yaml`, or `--max-dollars` for one command:
+
+```yaml
+budget:
+  max_dollars: 10
+  max_tokens: 5000000   # optional
+```
+
+It counts new model calls in that command, not cached results, and stops before the next case if a case as dear as the dearest so far would go over. A model's first case has no estimate, so it can go over by one case. A failed or malformed call that the provider billed but the harness never got a token count for is not included, so set a limit in the provider's console too. Dollars come from `price_in` and `price_out` (per million tokens) under `compare.candidates`; with a dollar limit set, a model without a price is refused.
+
+## Check every pull request
+
+1. Set `pin: pinned.yaml` in `lab.yaml`. `compare` then writes the chosen setup next to the config; commit it. `compare --offline` never overwrites it.
+2. Copy `eval_lab/templates/eval-check.yml` to `.github/workflows/` in the product's repository and follow the notes at the top. `init` puts a copy with its drafts.
+
+The workflow runs `check` for every `evals/*/lab.yaml` and shows each score and cost on the run's summary page. `max_drop: 0` fails on any drop; with real models allow a little, for example `max_drop: 0.05`, because their answers vary.
+
 ## Selection rule
 
 The rule lives in config before the run. Default: pick the cheapest model whose pair consistency is not clearly worse than the best, counting only pairs where one model is right and the other wrong. Each finalist's direct arm competes with its plan arms. At equal price and score, the one that used fewer tokens wins, then direct. Tied is a valid outcome.
 
 Schedule:
 
-1. Stage 0: scripted oracle and bait
+1. Stage 0: scripted oracle and bait. If either scores wrong, `compare` stops before any paid model runs
 2. Stage 1: every candidate, direct arm, adaptive repeats: two runs, more only if answers disagree, then a majority vote per item (a tie goes to the answer seen first)
 3. Stage 2: finalists only, plan arms, framing screen first on `fixed_plan`
 
 Every drop is logged with reason, paired evidence and tokens spent so far, counting every repeat. Token counts include results reused from the cache. Stage 0 thresholds live in `lab.yaml` under `compare.stage0` (`oracle_min`, `bait_max`).
 
+## Pipelines: features that feed each other
+
+When features run in a row, list them in `lab.yaml` and each can use its own model:
+
+```yaml
+pipeline:
+  stages: [triage, policy, decide]   # in run order; the last one gives the final answer
+  arm: direct                        # optional: the plan arm to run
+```
+
+`compare` then picks a model per stage, judged on the **end-to-end** score. It runs each model everywhere, then goes through the stages once, swapping in the other models one stage at a time. It keeps the cheapest mix that is not clearly worse than the best, runs it again to confirm, and pins it. This takes about stages × models runs, so it can miss a mix that only works when two stages change together.
+
+`compare` also reports, per stage, how often it was right, how many wrong answers started there, and (if the pick is not perfect) what the end-to-end score would be if that stage were perfect. `check` gates on the end-to-end score and names the stages that dropped.
+
+Try it with no keys: `python3 -m eval_lab --config examples/support-pipeline/lab.yaml compare`
+
+What the connector needs:
+
+- Call `agent.complete(system, user, case, stage)` with the stage name, so each call reaches that stage's model. A host that makes its own model calls can use `agent.spec_for(stage)`; it then reports no tokens per stage, and mixes are ranked by average list price.
+- Return `stages: {name: output}` from `run_case`, and give cases `expected_steps: {name: {field: value}}`. For looser grading, define `grade_stage(case, stage, output)` returning true, false, or None for "not graded".
+- Candidate prices are dollars per million tokens: `price_in` and `price_out`, or one `price` for both.
+
+A mix is an ordinary agent spec, so it also works with `run --agent "pipeline:*=openai:gpt-5.5,triage=openai:gpt-5.4-mini"`. `packs/legal/pipeline.yaml` treats legal-eval's `fixed_plan` steps as stages.
+
 ## UI
 
-`./lab.sh` serves Observe (runs, scores, regressions), Compare, and How it was picked (funnel, head-to-head grid, scores by trap kind, spend vs running everything). The server binds `127.0.0.1` only, rejects unexpected `Host` headers, and serves summary fields rather than per-item model outputs.
+`./lab.sh` serves Runs (runs, checks), Compare, Pipeline (combined score, stage by stage, mixes tried), and How it was picked (funnel, head-to-head grid, scores by trap kind, spend vs running everything). The server binds `127.0.0.1` only, rejects unexpected `Host` headers, and serves summary fields rather than per-item model outputs.
 
 ## Security and reproducibility
 
@@ -121,3 +166,4 @@ Every drop is logged with reason, paired evidence and tokens spent so far, count
 - `packs/legal/` legal-eval pack (perturbation edits, host adapter)
 - `packs/toy/` toy binding
 - `examples/toy-agent/` fixture host
+- `examples/support-pipeline/` three-stage pipeline that runs with no keys

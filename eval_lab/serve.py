@@ -22,6 +22,8 @@ SAFE_RUN_FIELDS = (
     "tokens_in",
     "tokens_out",
     "by_gen",
+    "by_stage",
+    "first_fault",
     "plan_hash",
     "seed",
 )
@@ -70,7 +72,48 @@ def observe_payload(cfg: LabConfig) -> dict:
     pinned = _read_json_yaml(cfg.pinned_path)
     if isinstance(pinned, dict):
         pinned = {"agent": pinned.get("agent"), "arm": pinned.get("arm")}
-    return {"runs": runs, "history": history, "pinned": pinned}
+    return {"project": cfg.name, "runs": runs, "history": history, "pinned": pinned}
+
+
+def counts(cfg: LabConfig, run_id: str | None, metric: str) -> dict:
+    """[right, total] for a run's final answer and each stage, so the page can show how sure a score is."""
+    try:
+        run = _read_json(cfg.runs_dir / f"{validate_run_id(run_id or '')}.summary.json")
+    except ValueError:
+        run = None
+    if not run:
+        return {}
+    results = run.get("results") or []
+    stages: dict[str, list[int]] = {}
+    for row in results:
+        for stage, ok in (row.get("stage_ok") or {}).items():
+            tally = stages.setdefault(stage, [0, 0])
+            tally[0] += bool(ok)
+            tally[1] += 1
+    if metric == "accuracy":
+        final = [sum(bool(r.get("correct")) for r in results), len(results)]
+    else:
+        pairs = run.get("pairs") or []
+        final = [sum(bool(p.get("consistent")) for p in pairs), len(pairs)]
+    return {"final": final, "stages": stages}
+
+
+def pipeline_payload(cfg: LabConfig) -> dict:
+    data = _read_json(cfg.workdir / "pipeline.json")
+    if not data:
+        return {}
+    for row in [data["pick"], data["best_single_model"], *data["combinations"]]:
+        row["counts"] = counts(cfg, row.get("run_id"), data["metric"])
+    return {**data, "bar": cfg.check.get("threshold")}
+
+
+def picked_payload(cfg: LabConfig) -> dict:
+    data = _read_json(cfg.workdir / "selection.json")
+    if not data:
+        return {}
+    for row in (data.get("summaries") or {}).get("stage1") or []:
+        row["counts"] = counts(cfg, row.get("run_id"), "pair_consistency")
+    return {**data, "bar": cfg.check.get("threshold")}
 
 
 def _read_json_yaml(path: Path):
@@ -136,10 +179,10 @@ def make_handler(cfg: LabConfig):
                 return
             if parsed.path == "/api/observe":
                 return self._json(observe_payload(cfg))
-            if parsed.path == "/api/compare":
-                return self._json(_read_json(cfg.workdir / "selection.json") or {})
-            if parsed.path == "/api/picked":
-                return self._json(_read_json(cfg.workdir / "selection.json") or {})
+            if parsed.path in ("/api/compare", "/api/picked"):
+                return self._json(picked_payload(cfg))
+            if parsed.path == "/api/pipeline":
+                return self._json(pipeline_payload(cfg))
             if parsed.path == "/api/runs":
                 return self._json(observe_payload(cfg)["runs"])
             if parsed.path.startswith("/api/run/"):

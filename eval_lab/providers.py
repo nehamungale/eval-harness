@@ -5,9 +5,12 @@ here is called for real unless a key is present and the caller asks for a live m
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import random
 import re
+import time
 import urllib.error
 import urllib.request
 from typing import Any, Callable
@@ -18,6 +21,14 @@ from .dotenv import load_dotenv
 HttpFn = Callable[[str, bytes, dict[str, str], int], dict]
 
 SECRET_ENV = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OLLAMA_API_KEY")
+# Rate limits, timeouts and server trouble pass; anything else fails the same way again.
+RETRY_STATUS = {408, 429, 500, 502, 503, 504, 529}
+ATTEMPTS = 5
+MAX_WAIT = 120  # seconds; a server asking for longer is usually a daily limit
+
+# Newer Claude and GPT models think before they answer, and that counts towards the limit.
+MAX_OUTPUT_TOKENS = 16000
+
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
 
@@ -71,17 +82,48 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
 
-def default_http(url: str, body: bytes, headers: dict[str, str], timeout: int) -> dict:
-    require_safe_base_url(url)
-    req = urllib.request.Request(url, body, headers)
+def _retry_after(headers) -> float | None:
     try:
-        with _OPENER.open(req, timeout=timeout) as r:
-            return json.load(r)
-    except urllib.error.HTTPError as exc:
-        # Do not copy the upstream body: a proxy may echo Authorization headers.
-        raise ProviderError(f"HTTP {exc.code} from {urlparse(url).netloc}") from None
-    except urllib.error.URLError as exc:
-        raise ProviderError(f"request to {urlparse(url).netloc} failed: {redact_secrets(str(exc.reason))}") from None
+        return max(0.0, float(headers.get("retry-after")))
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def _out_of_credit(exc: urllib.error.HTTPError) -> bool:
+    """OpenAI answers 429 for an empty account too, and waiting does not help."""
+    try:
+        return exc.code == 429 and b"insufficient_quota" in exc.read(4000)
+    except (OSError, http.client.HTTPException):
+        return False
+
+
+def default_http(url: str, body: bytes, headers: dict[str, str], timeout: int) -> dict:
+    """POST and parse JSON. Temporary failures are tried again, waiting longer each time."""
+    require_safe_base_url(url)
+    host = urlparse(url).netloc
+    for attempt in range(1, ATTEMPTS + 1):
+        wait = None
+        try:
+            with _OPENER.open(urllib.request.Request(url, body, headers), timeout=timeout) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as exc:
+            # Do not copy the upstream body: a proxy may echo Authorization headers.
+            problem = f"HTTP {exc.code} from {host}"
+            if exc.code not in RETRY_STATUS:
+                raise ProviderError(problem) from None
+            if _out_of_credit(exc):
+                raise ProviderError(f"{problem}: the account is out of credit") from None
+            wait = _retry_after(exc.headers)
+            if wait is not None and wait > MAX_WAIT:
+                raise ProviderError(f"{problem}: asked to wait {wait:.0f} seconds") from None
+        except (OSError, http.client.HTTPException, ValueError) as exc:
+            # No connection, a timeout, a dropped connection, or a reply cut off midway.
+            reason = getattr(exc, "reason", None) or str(exc) or type(exc).__name__
+            problem = f"request to {host} failed: {redact_secrets(str(reason))}"
+        if attempt < ATTEMPTS:
+            # The random part keeps parallel runs from all retrying at once.
+            time.sleep(wait if wait is not None else 2 ** attempt * random.uniform(0.75, 1.25))
+    raise ProviderError(f"{problem} (tried {ATTEMPTS} times)")
 
 
 def _require(env: str) -> str:
@@ -111,6 +153,11 @@ class ScriptedProvider(BaseProvider):
         item = item or {}
         if self.host_agent is not None:
             return self.host_agent.complete(system, user, item, stage)
+        steps = item.get("expected_steps") or {}
+        if stage in steps:  # one stage of a pipeline: reply with that stage's own output
+            baited = self.mode == "bait" or (self.mode == "partial" and item.get("variant") == "b")
+            out = (item.get("bait_steps") or {}).get(stage, steps[stage]) if baited else steps[stage]
+            return json.dumps(out), {"in": 0, "out": 0}
         if self.mode == "bait" and item.get("bait") is not None:
             answer = item["bait"]
         elif self.mode == "partial" and item.get("variant") == "b":
@@ -134,12 +181,12 @@ class OpenAIProvider(BaseProvider):
     def complete(self, system: str, user: str, item: dict | None = None, stage: str = "answer") -> tuple[str, dict]:
         body = json.dumps({
             "model": self.model,
-            "temperature": float(os.environ.get("TEMPERATURE", 0)),
-            "max_tokens": int(os.environ.get("MAX_TOKENS", 1500)),
+            # GPT-5 and later reject temperature and max_tokens.
+            "max_completion_tokens": int(os.environ.get("MAX_TOKENS", MAX_OUTPUT_TOKENS)),
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         }).encode()
         headers = {"content-type": "application/json", "authorization": f"Bearer {self.key}"}
-        data = self.http(f"{self.base_url}/chat/completions", body, headers, 180)
+        data = self.http(f"{self.base_url}/chat/completions", body, headers, 600)
         choice = (data.get("choices") or [{}])[0]
         text = ((choice.get("message") or {}).get("content")) or ""
         usage = data.get("usage") or {}
@@ -162,8 +209,8 @@ class AnthropicProvider(BaseProvider):
     def complete(self, system: str, user: str, item: dict | None = None, stage: str = "answer") -> tuple[str, dict]:
         body = json.dumps({
             "model": self.model,
-            "max_tokens": 1500,
-            "temperature": float(os.environ.get("TEMPERATURE", 0)),
+            # Claude 5 models reject temperature.
+            "max_tokens": int(os.environ.get("MAX_TOKENS", MAX_OUTPUT_TOKENS)),
             "system": system,
             "messages": [{"role": "user", "content": user}],
         }).encode()
@@ -172,7 +219,7 @@ class AnthropicProvider(BaseProvider):
             "anthropic-version": "2023-06-01",
             "content-type": "application/json",
         }
-        data = self.http("https://api.anthropic.com/v1/messages", body, headers, 180)
+        data = self.http("https://api.anthropic.com/v1/messages", body, headers, 600)
         text = "".join(b.get("text", "") for b in data.get("content") or [])
         usage = data.get("usage") or {}
         return text, {
@@ -217,6 +264,7 @@ class OllamaProvider(BaseProvider):
         body = json.dumps({
             "model": self.model,
             "stream": False,
+            "options": {"temperature": float(os.environ.get("TEMPERATURE", 0))},
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         }).encode()
         data = self.http(f"{self.host}/api/chat", body, {"content-type": "application/json"}, 600)
