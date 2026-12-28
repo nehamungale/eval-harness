@@ -8,17 +8,20 @@ The harness does not rebuild the system under test. Inspect AI runs the samples;
 
 Python 3.10 or newer.
 
-These repositories are private. An anonymous `git clone` fails without GitHub credentials. Use the GitHub CLI or SSH:
-
 ```bash
-gh repo clone nehamungale/eval-harness
+git clone https://github.com/nehamungale/eval-harness.git
 cd eval-harness
+python3 -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 python3 -m pip install -e ".[dev]"
-gh repo clone nehamungale/legal-eval ../legal-eval
-export LEGAL_EVAL_PATH="$PWD/../legal-eval"
+
+# See it work, with made-up data and no keys
+python3 examples/support-pipeline/try_recorder.py
+lab --config examples/support-pipeline/lab.yaml compare
 ```
 
-SSH equivalent: `git clone git@github.com:nehamungale/eval-harness.git`.
+Then `lab init ../your-product` drafts the connection to your own product. Keep the drafts, cases and logs in the product's repository, not this one.
+
+`legal-eval` and `toy-agent-eval` are separate private repositories. Nothing above needs them: their tests are skipped, and the toy pack uses the bundled example. If you have access, clone them next to this folder and set `LEGAL_EVAL_PATH`.
 
 Direct dependencies are pinned in `pyproject.toml` (`inspect-ai==0.3.298`, `pyyaml==6.0.1`). `constraints.txt` repeats those pins.
 
