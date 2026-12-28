@@ -11,6 +11,7 @@ from .config import load_config
 from .dotenv import load_dotenv
 from .init_cmd import init_host
 from .providers import ProviderError
+from .report import report, show
 from .safety import validate_arm
 from .saved import accept_case, save_failure
 from .serve import serve
@@ -47,6 +48,10 @@ def main(argv: list[str] | None = None) -> int:
     p_acc = sub.add_parser("accept-case", help="add a completed draft to the must-pass cases")
     p_acc.add_argument("draft")
     p_acc.add_argument("--keep-details", action="store_true", help="accept emails, links or long numbers that are made up")
+
+    p_rep = sub.add_parser("report", help="what got slower, dearer or worse in the product's recorded AI steps")
+    p_rep.add_argument("log", help="the file Recorder writes")
+    p_rep.add_argument("--days", type=int, default=7, help="compare this many days with the same number before them")
 
     p_run = sub.add_parser("run", help="run one agent and arm")
     p_run.add_argument("--agent", required=True)
@@ -117,6 +122,11 @@ def _dispatch(args) -> int:
         print(f"new spending: ${record['spent']['dollars']:.2f}")
         if wrong := [c["id"] for c in record["must_pass"] if not c["ok"]]:
             print(f"warning: this pick gets must-pass cases wrong, so check will fail: {', '.join(wrong)}")
+        return 0
+
+    if args.cmd == "report":
+        prices = make_budget(cfg).prices
+        print(show(report(Path(args.log), prices, args.days), Path(args.log)))
         return 0
 
     if args.cmd == "save-failure":

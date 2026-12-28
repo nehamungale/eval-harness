@@ -128,7 +128,7 @@ With `repeats` set, one unlucky answer does not block a pull request. Most cases
 
 ### Save a real failure
 
-Have the product log what it was given and what it answered, one JSON object per line. `case` holds every field your `run_case` and `grade` read:
+Have the product log what it was given and what it answered, one JSON object per line (or use the [recorder](#watch-the-real-product), which writes this for you). `case` holds every field your `run_case` and `grade` read:
 
 ```json
 {"id": "r-812", "case": {"input": "I bought it 31 days ago."}, "output": {"answer": "refund"}, "hide": ["Acme Ltd"]}
@@ -144,6 +144,33 @@ lab accept-case .lab/drafts/saved-1a2b3c4d.yaml
 Saved cases run after the main ones and do not count towards the score, so adding one does not shift the baseline. `compare` warns if its pick gets one wrong.
 
 The workflow runs `check` for every `evals/*/lab.yaml` and shows each score and cost on the run's summary page. `max_drop: 0` fails on any drop; with real models allow a little, for example `max_drop: 0.05`, because their answers vary.
+
+## Watch the real product
+
+`check` tests a change before it ships. The recorder shows how the product does with real users afterwards. It writes to a file on your own machine or server and sends nothing anywhere.
+
+```python
+from eval_lab.record import Recorder   # or copy that one file; it needs nothing installed
+
+log = Recorder("logs/ai.jsonl")
+
+with log.step("r-812", "triage", "openai:gpt-5.4-mini") as step:   # request id, feature, model
+    reply = call_the_model()
+    step.usage = {"in": 210, "out": 18}
+    step.prompt = "v3"                 # a version name, optional
+
+log.feedback("r-812", "rejected")      # or accepted, edited, redone
+```
+
+```bash
+lab report logs/ai.jsonl            # the last 7 days against the 7 before; --days 1 for daily
+```
+
+The report gives steps, errors, time, cost and changed answers for each feature and model, says what got worse and which models or prompts were swapped, and lists the answers people changed. Costs use the prices in `lab.yaml`. Something counts as worse only with 20 steps in both periods, and when time or cost is up by a quarter, or errors or changed answers are up by at least 2 points and by more than chance usually gives. A changed answer counts against the last step of its request.
+
+**Text is off by default.** The file holds no prompts, answers or error messages, but ids go in as you give them, so use ones that do not name a client. `Recorder(path, text=True)` also keeps `step.case`, `step.output` and `step.hide`, set on the last step, so that `save-failure` can turn a bad answer into a test. Get approval first if the text is a client's. Nothing deletes old files for you.
+
+Try the whole loop with made-up requests and no keys: `python3 examples/support-pipeline/try_recorder.py`
 
 ## Selection rule
 
