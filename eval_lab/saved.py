@@ -95,10 +95,12 @@ def _read_record(log: Path, record_id: str) -> dict:
     except ValueError:
         records = [json.loads(line) for line in text.splitlines() if line.strip()]
     matches = [r for r in records if isinstance(r, dict) and str(r.get("id")) == record_id]
+    if len(matches) > 1:  # a log from Recorder has a line per step, and the text on one of them
+        matches = [r for r in matches if "case" in r] or matches[:1]
     if len(matches) != 1:
         raise ValueError(f"{log} has {len(matches)} records with id {record_id!r}; expected one")
     if not isinstance(matches[0].get("case"), dict):
-        raise ValueError(f'record {record_id!r} needs a "case" object holding what run_case reads')
+        raise ValueError(f'record {record_id!r} needs a "case" object holding what run_case reads (Recorder keeps it only with text=True)')
     return matches[0]
 
 

@@ -18,16 +18,23 @@ LIMITS = {"refund": 30, "delivery": 5}
 
 # --- the product ---------------------------------------------------------
 
-def ask(agent, case, stage: str, payload: dict) -> dict:
-    text, _usage = agent.complete(f"You are the {stage} step. Reply with JSON.", json.dumps(payload), case, stage)
-    return json.loads(text)
+def ask(agent, case, stage: str, payload: dict, log=None) -> dict:
+    prompt = f"You are the {stage} step. Reply with JSON."
+    if log is None:
+        return json.loads(agent.complete(prompt, json.dumps(payload), case, stage)[0])
+    with log.step(case["id"], stage, agent.name_for(stage)) as step:  # the product's live path: see try_recorder.py
+        text, step.usage = agent.complete(prompt, json.dumps(payload), case, stage)
+        reply = json.loads(text)
+        if stage == "decide":  # the last step gives the answer, so keep what is needed to replay the request
+            step.case, step.output = {"input": case["input"]}, {"answer": reply["action"]}
+        return reply
 
 
-def handle_ticket(agent, case: dict) -> dict:
+def handle_ticket(agent, case: dict, log=None) -> dict:
     ticket = case["input"]
-    triage = ask(agent, case, "triage", {"ticket": ticket})
-    policy = ask(agent, case, "policy", {"ticket": ticket, "topic": triage["topic"]})
-    decide = ask(agent, case, "decide", {"topic": triage["topic"], "urgent": triage["urgent"], **policy})
+    triage = ask(agent, case, "triage", {"ticket": ticket}, log)
+    policy = ask(agent, case, "policy", {"ticket": ticket, "topic": triage["topic"]}, log)
+    decide = ask(agent, case, "decide", {"topic": triage["topic"], "urgent": triage["urgent"], **policy}, log)
     return {"triage": triage, "policy": policy, "decide": decide}
 
 
