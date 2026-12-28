@@ -103,7 +103,7 @@ def draft_binding(root: Path, entrypoints: list[dict], case_files: list[str]) ->
         "dataset": {"source": case_files[0] if case_files else None},
         "pairs": {"group_by": "pair", "expect": "flip_or_hold"},
         "grader": {"kind": "host", "draft": True},
-        "check": {"metric": "pair_consistency", "threshold": 0.0},
+        "check": {"metric": "pair_consistency", "threshold": 0.0, "repeats": 3, "passes": 2},
         "_draft": True,
         "_note": "Draft for a person to accept or reject. Nothing here is pinned.",
     }

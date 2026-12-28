@@ -12,6 +12,7 @@ from .dotenv import load_dotenv
 from .init_cmd import init_host
 from .providers import ProviderError
 from .safety import validate_arm
+from .saved import accept_case, save_failure
 from .serve import serve
 
 
@@ -36,6 +37,16 @@ def main(argv: list[str] | None = None) -> int:
     p_chk.add_argument("--items", default="*")
     p_chk.add_argument("--limit", type=int)
     p_chk.add_argument("--cache", action="store_true", help="allow the result cache; check refreshes by default")
+
+    p_sav = sub.add_parser("save-failure", help="draft a must-pass case from something the product got wrong")
+    p_sav.add_argument("log", help="JSON or JSON Lines file of logged runs")
+    p_sav.add_argument("--id", required=True, help="the record to save")
+    p_sav.add_argument("--replace", action="append", default=[], metavar="NAME=STAND-IN",
+                       help="swap a name everywhere, for example 'Acme Ltd=the buyer'; repeat for more")
+
+    p_acc = sub.add_parser("accept-case", help="add a completed draft to the must-pass cases")
+    p_acc.add_argument("draft")
+    p_acc.add_argument("--keep-details", action="store_true", help="accept emails, links or long numbers that are made up")
 
     p_run = sub.add_parser("run", help="run one agent and arm")
     p_run.add_argument("--agent", required=True)
@@ -104,6 +115,22 @@ def _dispatch(args) -> int:
             _print_pipeline(record)
         print(f"pinned {record['pinned_to']}")
         print(f"new spending: ${record['spent']['dollars']:.2f}")
+        if wrong := [c["id"] for c in record["must_pass"] if not c["ok"]]:
+            print(f"warning: this pick gets must-pass cases wrong, so check will fail: {', '.join(wrong)}")
+        return 0
+
+    if args.cmd == "save-failure":
+        replace = dict(pair.partition("=")[::2] for pair in args.replace)
+        if not all(name and stand_in for name, stand_in in replace.items()):
+            raise ValueError("--replace needs NAME=STAND-IN")
+        print(save_failure(cfg, Path(args.log), args.id, replace))
+        print("Open the draft, follow the steps at the top, then run lab accept-case on it.")
+        return 0
+
+    if args.cmd == "accept-case":
+        new = accept_case(cfg, Path(args.draft), keep_details=args.keep_details)
+        print(f"saved {', '.join(c['id'] for c in new)} to {cfg.saved_cases_path}")
+        print("check now fails until the product gets this right. Commit the file with the fix.")
         return 0
 
     if args.cmd == "check":
@@ -113,6 +140,10 @@ def _dispatch(args) -> int:
             print(f"check failed: {e}")
             return 1
         print(f"check ok: {record['metric']}={record['score']}")
+        if record["must_pass"]:
+            print(f"must-pass cases: all {len(record['must_pass'])} right")
+        if record["unsteady"]:
+            print(f"right in some runs but not all: {', '.join(record['unsteady'])}")
         if record["cases_changed"]:
             print("note: the cases changed since this setup was chosen; run compare again to choose on the new ones")
         return 0

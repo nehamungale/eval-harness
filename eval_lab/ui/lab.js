@@ -86,10 +86,12 @@ function renderObserve(data) {
   const runs = (data.runs || []).slice().reverse();
   const hist = (data.history || []).slice().reverse();
   const rows = runs.map(r => `<tr><td>${agentName(r.agent)}</td><td>${esc(r.arm)}</td><td class="num">${esc(pct(r.pair_consistency))}</td><td class="num">${esc(pct(r.accuracy))}</td><td class="num">${esc(r.n_items || 0)}</td><td><small>${esc(r.run_id)}</small></td></tr>`).join("");
-  const regs = hist.map(h => `<tr><td><span class="chip ${h.ok ? "ok" : "bad"}">${h.ok ? "passed" : "failed"}</span></td><td class="num">${esc(pct(h.score))}</td><td class="num">${h.previous == null ? "—" : esc(pct(h.previous))}</td><td>${esc((h.failures || []).join("; "))}<small>${esc(h.run_id)}</small></td></tr>`).join("");
+  const regs = hist.map(h => `<tr><td><span class="chip ${h.ok ? "ok" : "bad"}">${h.ok ? "passed" : "failed"}</span></td><td class="num">${esc(pct(h.score))}</td><td class="num">${h.previous == null ? "—" : esc(pct(h.previous))}</td><td class="num">${h.must_pass.length ? `${h.must_pass.filter(c => c.ok).length} of ${h.must_pass.length}` : "—"}</td><td>${esc((h.failures || []).join("; "))}${h.unsteady.length ? `<small>Right in some runs but not all: ${esc(h.unsteady.join(", "))}</small>` : ""}<small>${esc(h.run_id)}</small></td></tr>`).join("");
+  const must = ((hist[0] || {}).must_pass || []).slice().sort((a, b) => a.ok - b.ok).map(c => `<tr><td><span class="chip ${c.ok ? "ok" : "bad"}">${c.ok ? "right" : "wrong"}</span></td><td>${esc(c.id)}</td><td>${esc(c.what_went_wrong || "—")}</td><td class="num">${esc(c.right_runs[0])} of ${esc(c.right_runs[1])} runs</td></tr>`).join("");
   $("observe").innerHTML = top_("Runs and checks", data.pinned ? "The chosen setup is what each check tests again." : "No setup has been chosen yet. Run <code>lab compare</code> to choose one.")
     + (data.pinned ? `<div class="card"><h2>Chosen setup</h2>${agentName(data.pinned.agent)}<p class="note">Workflow: ${esc(data.pinned.arm)}</p></div>` : "")
-    + `<div class="card"><h2>Checks</h2>${table(["Result", "Score", "Before", "Details"], regs, "No checks yet. Run <code>lab check</code>.")}</div>`
+    + `<div class="card"><h2>Checks</h2>${table(["Result", "Score", "Before", "Must-pass", "Details"], regs, "No checks yet. Run <code>lab check</code>.")}</div>`
+    + (must.length ? `<div class="card"><h2>Must-pass cases, last check</h2>${table(["Result", "Case", "What went wrong before", "Right in"], must, "")}</div>` : "")
     + `${more(`Every run (${runs.length})`, table(["Model", "Workflow", "Pair consistency", "Accuracy", "Cases", "Run"], rows, "No runs yet. Run <code>lab compare --offline</code>."))}`;
 }
 

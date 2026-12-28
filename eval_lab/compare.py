@@ -5,6 +5,7 @@ import yaml
 
 from .binding import Binding
 from .budget import Budget, make_budget
+from .check import must_pass_rows, run_pinned
 from .config import LabConfig
 from .dotenv import load_dotenv
 from .log import write_json
@@ -12,6 +13,7 @@ from .pipeline import run_pipeline_selection, stage_ids
 from .provenance import display_path
 from .run import collect_fingerprints, filter_cases, run_arm, versions
 from .safety import validate_arm
+from .saved import load_saved
 from .select import DEFAULT_CANDIDATES, OFFLINE_CANDIDATES, run_selection
 
 
@@ -21,7 +23,7 @@ def _candidates(cfg: LabConfig, offline: bool) -> list[dict]:
     return list(cfg.compare.get("candidates") or DEFAULT_CANDIDATES)
 
 
-def _pin(cfg: LabConfig, record: dict, arm: str, scores: dict, budget: Budget) -> dict:
+def _pin(cfg: LabConfig, record: dict, arm: str, scores: dict, budget: Budget, run_saved) -> dict:
     """Save the pick. The file may be committed, so it holds no paths from this computer."""
     pinned = {
         "agent": record["pick"]["agent"],
@@ -36,6 +38,7 @@ def _pin(cfg: LabConfig, record: dict, arm: str, scores: dict, budget: Budget) -
         "commits": {name: info.get("commit") for name, info in record["git"].items()},
         "offline": record["offline"],
     }
+    record["must_pass"] = run_saved(pinned)
     # Scripted models only test the harness. They must not replace a committed pick.
     path = cfg.workdir / "pinned.yaml" if record["offline"] else cfg.pinned_path
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -46,7 +49,7 @@ def _pin(cfg: LabConfig, record: dict, arm: str, scores: dict, budget: Budget) -
     return record
 
 
-def _compare_pipeline(cfg: LabConfig, candidates, cases, rule, run_fn, provenance, offline, budget) -> dict:
+def _compare_pipeline(cfg: LabConfig, candidates, cases, rule, run_fn, provenance, offline, budget, run_saved) -> dict:
     """Choose a model per stage, judged on the end-to-end score, and pin the whole mix."""
     stages = stage_ids(cfg.pipeline)
     if len(stages) < 2:
@@ -66,7 +69,7 @@ def _compare_pipeline(cfg: LabConfig, candidates, cases, rule, run_fn, provenanc
         provenance={**provenance, "offline": offline},
     )
     metric = record["metric"]
-    return _pin(cfg, record, arm, {metric: record["pick"][metric], "by_stage": record["pick"]["by_stage"]}, budget)
+    return _pin(cfg, record, arm, {metric: record["pick"][metric], "by_stage": record["pick"]["by_stage"]}, budget, run_saved)
 
 
 def compare(cfg: LabConfig, *, offline: bool = False, items: str = "*", limit: int | None = None,
@@ -100,6 +103,13 @@ def compare(cfg: LabConfig, *, offline: bool = False, items: str = "*", limit: i
             use_inspect=True, use_cache=use_cache, budget=budget,
         )
 
+    def run_saved(pinned: dict) -> list[dict]:
+        saved = [] if offline else load_saved(cfg)
+        if not saved:
+            return []
+        result = run_pinned(cfg, binding, pinned, saved, budget=budget, use_cache=use_cache)
+        return must_pass_rows(saved, result["results"])
+
     provenance = {
         "seed": cfg.seed,
         "config": display_path(cfg.path),
@@ -112,7 +122,7 @@ def compare(cfg: LabConfig, *, offline: bool = False, items: str = "*", limit: i
     }
 
     if cfg.pipeline:
-        return _compare_pipeline(cfg, candidates, cases, rule, run_fn, provenance, offline, budget)
+        return _compare_pipeline(cfg, candidates, cases, rule, run_fn, provenance, offline, budget, run_saved)
 
     record = run_selection(
         candidates=candidates,
@@ -122,4 +132,4 @@ def compare(cfg: LabConfig, *, offline: bool = False, items: str = "*", limit: i
         provenance=provenance,
     )
     pick = record["pick"]
-    return _pin(cfg, record, pick["arm"], {"pair_consistency": pick.get("pair_consistency")}, budget)
+    return _pin(cfg, record, pick["arm"], {"pair_consistency": pick.get("pair_consistency")}, budget, run_saved)

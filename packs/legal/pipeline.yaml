@@ -61,3 +61,6 @@ check:
   metric: pair_consistency
   threshold: 0.9
   max_drop: 0.0
+  # A case counts as right when 2 of up to 3 runs are right. The third runs only on a split.
+  repeats: 3
+  passes: 2
