@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -15,11 +16,15 @@ ENTRY_NAMES = {
 CASE_GLOBS = ("**/items.json", "**/cases.json", "**/*dataset*.json", "**/*.jsonl", "**/*.csv")
 
 
+TEST_GLOBS = ("test_*.py", "*_test.py", "*.test.[jt]s*", "*.spec.[jt]s*")
+MODEL_WORDS = re.compile(r"openai|anthropic|gemini|ollama|litellm|langchain|\bllm|prompt|\.complete\(|scripted:", re.I)
+SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", "runs", "ui"}
+
+
 def _py_files(root: Path) -> list[Path]:
-    skip = {".git", ".venv", "venv", "node_modules", "__pycache__", "runs", "ui"}
     out = []
     for path in root.rglob("*.py"):
-        if any(part in skip for part in path.parts):
+        if SKIP_DIRS & set(path.parts):
             continue
         out.append(path)
     return out
@@ -58,6 +63,14 @@ def find_case_files(root: Path) -> list[str]:
             return (2, p)
         return (1, p)
     return sorted(set(hits), key=rank)[:20]
+
+
+def find_model_tests(root: Path) -> tuple[int, list[str]]:
+    """How many test files the host has, and which of them seem to cover a model step."""
+    files = sorted({p for pattern in TEST_GLOBS for p in root.rglob(pattern)
+                    if not SKIP_DIRS & set(p.relative_to(root).parts)})
+    hits = [str(p.relative_to(root)) for p in files if MODEL_WORDS.search(p.read_text(errors="replace"))]
+    return len(files), hits
 
 
 def sample_cases(root: Path, files: list[str], n: int = 4) -> list[dict]:
@@ -128,6 +141,7 @@ def init_host(host: Path, out_dir: Path | None = None) -> Path:
     entrypoints = find_entrypoints(host)
     case_files = find_case_files(host)
     samples = sample_cases(host, case_files)
+    n_tests, model_tests = find_model_tests(host)
     binding = draft_binding(host, entrypoints, case_files)
     (dest / "lab.yaml").write_text(yaml.safe_dump(binding, sort_keys=False))
     (dest / "entrypoints.json").write_text(json.dumps(entrypoints, indent=2))
@@ -143,6 +157,17 @@ def init_host(host: Path, out_dir: Path | None = None) -> Path:
         f"- Entrypoints found: {len(entrypoints)}",
         f"- Case files found: {', '.join(case_files) or 'none'}",
         f"- Sample cases: {len(samples)}",
+        f"- Test files found: {n_tests}, of which {len(model_tests)} mention a model or prompt",
+        "",
+        "## Existing tests",
+        "",
+        "Keep a test where it is if it gives the same result with no model involved. Where one of these holds",
+        "good inputs and right answers, load that data in load_cases instead of writing it again.",
+        "This is a word search, so it can miss tests or list ones that do not matter.",
+        "",
+        *([f"- {path}" for path in model_tests] or ["- none mention a model or prompt"]),
+        "",
+        "## Next",
         "",
         "Assumed generic host protocol if those functions exist: load_cases, run_case, grade.",
         "To run the check on every pull request, follow the notes at the top of eval-check.yml.",

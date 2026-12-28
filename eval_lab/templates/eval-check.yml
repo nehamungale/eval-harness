@@ -43,6 +43,10 @@ jobs:
           python-version: "3.12"
       - name: Install
         run: python -m pip install ./.eval-harness  # add your product's own install here
+      # Free and quick, so a broken build stops here before any model is paid for.
+      # Change this to your test command, or delete it if another workflow already gates the merge.
+      - name: Unit tests
+        run: python -m pytest -q
       - name: Check every feature
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

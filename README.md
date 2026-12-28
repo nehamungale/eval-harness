@@ -109,6 +109,10 @@ It counts new model calls in that command, not cached results, and stops before 
 1. Set `pin: pinned.yaml` in `lab.yaml`. `compare` then writes the chosen setup next to the config; commit it. `compare --offline` never overwrites it.
 2. Copy `eval_lab/templates/eval-check.yml` to `.github/workflows/` in the product's repository and follow the notes at the top. `init` puts a copy with its drafts.
 
+### Next to your unit tests
+
+A test that gives the same result with no model involved belongs in the unit tests: sums, parsing, how the app handles a malformed reply. eval-harness is for whether the model answers well. If existing tests hold good inputs and right answers, load the same file in `load_cases`. `init` lists the tests that mention a model or prompt, and the workflow runs unit tests before any paid check.
+
 ### Must-pass cases
 
 The score can hide a swap: one case breaks, another starts passing, and nothing moves. A must-pass case fails `check` on its own. Mark the product's own cases with `"must_pass": true`, or by id in `lab.yaml`:
@@ -127,15 +131,15 @@ With `repeats` set, one unlucky answer does not block a pull request. Most cases
 Have the product log what it was given and what it answered, one JSON object per line. `case` holds every field your `run_case` and `grade` read:
 
 ```json
-{"id": "r-812", "case": {"input": "I bought it 31 days ago."}, "output": {"answer": "refund"}}
+{"id": "r-812", "case": {"input": "I bought it 31 days ago."}, "output": {"answer": "refund"}, "hide": ["Acme Ltd"]}
 ```
 
 ```
-lab save-failure log.jsonl --id r-812 --replace "Acme Ltd=the buyer"
+lab save-failure log.jsonl --id r-812
 lab accept-case .lab/drafts/saved-1a2b3c4d.yaml
 ```
 
-`save-failure` writes a draft and changes nothing else. It replaces emails, links, long numbers and the names you give; **it cannot find other names or addresses, so read the draft**. It suggests a twin by doubling the first quantity in the question, or leaves a copy for you to change. `accept-case` refuses until a person has filled in the right answers and confirmed both checks, then adds the case to `saved_cases.json` next to `lab.yaml`. Commit that file.
+`save-failure` writes a draft and changes nothing else. It replaces emails, links, long numbers and the names listed under `hide`, which the product should fill in because it knows who the client is. `--replace "Acme Ltd=the buyer"` adds more. **It cannot find other names or addresses, so read the draft**. It suggests a twin by doubling the first quantity in the question, or leaves a copy for you to change. `accept-case` refuses until a person has filled in the right answers and confirmed both checks, then adds the case to `saved_cases.json` next to `lab.yaml`. Commit that file.
 
 Saved cases run after the main ones and do not count towards the score, so adding one does not shift the baseline. `compare` warns if its pick gets one wrong.
 
