@@ -4,8 +4,8 @@
 # Before the first run:
 #   1. Set `pin: pinned.yaml` in each evals/<feature>/lab.yaml, run `lab compare`,
 #      and commit the pinned.yaml it writes.
-#   2. Add repository secrets: EVAL_HARNESS_TOKEN (a token that can read the
-#      eval-harness repository) and the keys for the models you pinned.
+#   2. Add the keys for the models you pinned as repository secrets. If your copy of
+#      eval-harness is private, also add EVAL_HARNESS_TOKEN, a token that can read it.
 #   3. Set EVAL_HARNESS_REF to a commit, so the harness changes only when you say so.
 name: eval check
 
@@ -35,7 +35,7 @@ jobs:
         with:
           repository: nehamungale/eval-harness
           ref: ${{ env.EVAL_HARNESS_REF }}
-          token: ${{ secrets.EVAL_HARNESS_TOKEN }}
+          token: ${{ secrets.EVAL_HARNESS_TOKEN || github.token }}
           path: .eval-harness
           persist-credentials: false
       - uses: actions/setup-python@v5
