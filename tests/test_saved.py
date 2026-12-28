@@ -68,6 +68,19 @@ def test_twin_leaves_dates_and_decimals_alone():
     assert redact(["Paid on 2026-03-01 14:30", 5]) == ["Paid on 2026-03-01 14:30", 5]
 
 
+def test_names_in_the_log_are_hidden(demo, tmp_path):
+    log = tmp_path / "log.json"
+    record = {"id": "1", "hide": ["Al", "Acme", "Acme Ltd"], "output": {"answer": "ACME is final"},
+              "case": {"input": "Al at Acme Ltd asks about the final Acme bill."}}
+    log.write_text(json.dumps(record))
+    draft = yaml.safe_load(save_failure(demo, log, "1").read_text())
+    assert draft["case"]["input"] == "[name 3] at [name 1] asks about the final [name 2] bill."
+    assert draft["wrong_answer"] == "[name 2] is final"
+    log.write_text(json.dumps({**record, "hide": "Acme"}))
+    with pytest.raises(ValueError, match="must be a list"):
+        save_failure(demo, log, "1")
+
+
 def test_unfinished_draft_is_refused(demo, tmp_path):
     path = _draft(demo, tmp_path)
     with pytest.raises(ValueError) as refused:

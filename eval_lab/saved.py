@@ -5,7 +5,8 @@
 
 LOG is JSON or JSON Lines, one record per run of the product:
 
-    {"id": "...", "case": {everything run_case and grade read}, "output": {"answer": ...}}
+    {"id": "...", "case": {everything run_case and grade read}, "output": {"answer": ...},
+     "hide": ["names to take out, such as the client's"]}
 """
 from __future__ import annotations
 
@@ -35,7 +36,7 @@ INSTRUCTIONS = """\
 # A draft. Nothing here is tested until you run: lab accept-case {name}
 #
 # 1. Read every line of `case` and `twin` and take out anything that identifies a client.
-#    Emails, links and long numbers were replaced. Names and addresses were NOT found for you.
+#    Emails, links, long numbers and the names in the log were replaced. Others were NOT found for you.
 # 2. Set `expected` in `case` to the right answer.
 # 3. The twin is the same question with one deciding fact changed, so a product that ignores
 #    the fact gets one of them wrong. {twin}
@@ -69,7 +70,7 @@ def redact(value: Any, replace: dict[str, str] | None = None) -> Any:
     """Swap the given names, then emails, links and long numbers."""
     def clean(text: str) -> str:
         for name, stand_in in (replace or {}).items():
-            text = re.sub(re.escape(name), lambda _: stand_in, text, flags=re.IGNORECASE)
+            text = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", lambda _: stand_in, text, flags=re.IGNORECASE)
         for kind, pattern in DETAILS:
             text = pattern.sub(f"[{kind}]", text)
         return text
@@ -124,6 +125,13 @@ def draft_twin(case: dict) -> dict:
 
 def save_failure(cfg: LabConfig, log: Path, record_id: str, replace: dict[str, str] | None = None) -> Path:
     record = _read_record(log, record_id)
+    names = record.get("hide") or []
+    if not isinstance(names, list) or not all(isinstance(n, str) and n.strip() for n in names):
+        raise ValueError(f'record {record_id!r}: "hide" must be a list of names')
+    # Longest first, so "Acme Ltd" goes before "Acme". Names given on the command line win.
+    replace = dict(replace or {})
+    for i, name in enumerate(sorted(set(names), key=lambda n: (-len(n), n)), 1):
+        replace.setdefault(name, f"[name {i}]")
     case = redact({k: v for k, v in record["case"].items() if k not in OWN_FIELDS}, replace)
     output = redact(record.get("output"), replace)
     wrong = output.get("answer", output) if isinstance(output, dict) else output
