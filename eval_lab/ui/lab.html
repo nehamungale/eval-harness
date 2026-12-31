@@ -10,7 +10,11 @@
 <header>
   <div class="brand"><b>Eval lab</b><span id="project"></span></div>
   <nav role="tablist" aria-label="Pages">
-    <button role="tab" data-tab="observe" aria-selected="true">Runs</button>
+    <button role="tab" data-tab="run" aria-selected="true">Run</button>
+    <button role="tab" data-tab="runs" aria-selected="false">Runs</button>
+    <button role="tab" data-tab="analysis" aria-selected="false">Analysis</button>
+    <button role="tab" data-tab="features" aria-selected="false">Features</button>
+    <button role="tab" data-tab="observe" aria-selected="false">Checks</button>
     <button role="tab" data-tab="compare" aria-selected="false">Compare</button>
     <button role="tab" data-tab="pipeline" aria-selected="false">Pipeline</button>
     <button role="tab" data-tab="picked" aria-selected="false">How it was picked</button>
@@ -18,11 +22,51 @@
   <span class="pill" id="pill"><i></i><span id="status">Loading</span></span>
 </header>
 <main>
-  <section id="observe" role="tabpanel"></section>
+  <section id="run" role="tabpanel">
+    <div class="top split">
+      <div><h1 id="runTitle"></h1><p id="runSub"></p></div>
+      <div class="btns">
+        <select id="speed" aria-label="Replay speed" hidden><option value="1">1×</option><option value="20" selected>20×</option><option value="100">100×</option><option value="500">500×</option></select>
+        <button class="primary" id="go">Run</button>
+        <button class="ghost" id="stopAfter" hidden>Stop after this question</button>
+        <button class="ghost" id="exit" hidden>Back to setup</button>
+      </div>
+    </div>
+    <p class="msg" id="msg" role="status"></p>
+    <div class="card setup" id="setup">
+      <label>Questions<select id="qset"></select></label>
+      <label>Model<select id="model"></select></label>
+      <label id="cloudBox" hidden>Model id<input id="cloudId" list="cloudKnown" placeholder="the provider's model id"><datalist id="cloudKnown"></datalist></label>
+      <label>Workflow<select id="arm"></select></label>
+      <label>Sampling<select id="seed"><option value="0">Reference (temperature 0)</option><option value="1">Repeat 1 (temperature 0.6)</option><option value="2">Repeat 2</option><option value="3">Repeat 3</option></select></label>
+      <div class="wide note" id="est"></div>
+    </div>
+    <details class="more card" id="uploadBox"><summary>Upload your own questions</summary>
+      <p class="note">A CSV or JSON file, one question per row: <b>feature</b>, <b>question</b>, <b>answer</b> (yes/no, one of the <b>options</b> split by |, a number or a date), and optionally <b>context</b>, <b>twin</b> and <b>severity</b> (severe or moderate). Files stay on this computer, in <code>.lab/</code>, and are never committed.</p>
+      <div class="setup">
+        <label>Set name<input id="upName" placeholder="e.g. nda-review" maxlength="40"></label>
+        <label>File<input type="file" id="upFile" accept=".csv,.json,text/csv,application/json"></label>
+        <label class="chk"><input type="checkbox" id="upShare"><span>Made-up or public questions. Leave this off for client material: the set then can't go to Gemini or Ollama's cloud, whose free tiers may keep what they are sent.</span></label>
+        <div class="btns"><button class="primary" id="upGo">Upload</button><a class="ghost" href="/sample-questions.csv" download="questions-template.csv">Download a template</a></div>
+        <div class="wide" id="upMsg" role="status"></div>
+      </div>
+    </details>
+    <div class="grid">
+      <div class="card"><h2 id="flowTitle"></h2><div class="flow" id="flow"></div><div class="follow" id="follow"></div></div>
+      <div class="card"><h2>Readouts</h2><div class="reads" id="reads"></div>
+        <div class="outcomes" id="outcomes"></div><div class="key" id="key"></div>
+        <div class="strip" id="strip"></div><p class="note" id="stripNote" hidden>Click a square to follow that question.</p></div>
+    </div>
+  </section>
+  <section id="runs" role="tabpanel" hidden></section>
+  <section id="analysis" role="tabpanel" hidden></section>
+  <section id="features" role="tabpanel" hidden></section>
+  <section id="observe" role="tabpanel" hidden></section>
   <section id="compare" role="tabpanel" hidden></section>
   <section id="pipeline" role="tabpanel" hidden></section>
   <section id="picked" role="tabpanel" hidden></section>
 </main>
 <script src="/lab.js"></script>
+<script src="/run.js"></script>
 </body>
 </html>

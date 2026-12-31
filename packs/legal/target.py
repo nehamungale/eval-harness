@@ -12,6 +12,21 @@ HOST = Path(os.environ.get("LEGAL_EVAL_PATH") or "/agent/repos/legal-eval")
 _CFG_HOST: Path | None = None
 LEGAL_SCRIPTED = {"oracle", "bait", "partial"}
 
+# For the lab page. legal-eval's runner logs its own steps, so the page shows them as they happen.
+LIVE_EVENTS = True
+_ONE_CALL = {"id": "direct", "name": "One call", "nodes": [
+    {"id": "answer", "name": "Answer", "tip": "One call: documents and question in, answer out. No checks."}]}
+_STEPS = {"id": "plan_prompt", "name": "Steps in prompt", "nodes": [
+    {"id": "answer", "name": "Answer", "tip": "One call with the steps written into the prompt. Nothing checks that the model followed them."}]}
+_PLAN = {"id": "fixed_plan", "name": "Fixed plan + checks", "nodes": [
+    {"id": "frame", "name": "Frame", "tip": "Which law governs, and the dates that matter. Check: all present and real."},
+    {"id": "roles", "name": "Roles", "tip": "Who holds which role. Check: the role exists and that company holds it."},
+    {"id": "law", "name": "Law", "tip": "Statute versions and cases that apply. Check: in force on the date, not overruled, right forum."},
+    {"id": "apply", "name": "Apply", "tip": "Facts relied on. Check: they exist and are established."},
+    {"id": "draft", "name": "Draft", "tip": "The answer with its citations. Check: the format fits the question."},
+    {"id": "check", "name": "Check", "tip": "Code re-checks every citation. One repair, then it stops."}]}
+WORKFLOWS = [_ONE_CALL, _STEPS, _PLAN]
+
 
 def bind_config(cfg) -> None:
     global _CFG_HOST
@@ -42,11 +57,14 @@ def host_info() -> dict:
 
 
 class MemoryLog:
-    def __init__(self):
+    def __init__(self, on_event=None):
         self.events = []
+        self.on_event = on_event
 
     def __call__(self, type_: str, **kw):
         self.events.append({"type": type_, **kw})
+        if self.on_event:
+            self.on_event(type_, **kw)
 
 
 class HarnessAgent:
@@ -107,6 +125,25 @@ def load_cases(split: str = "dev", qset: str = "main") -> list[dict]:
     return out
 
 
+def question_sets() -> list[dict]:
+    """The sets the lab page can run. Sets without a matter graph can't go through the fixed plan's checks."""
+    data = _ensure_host() / "data"
+    sets = [{"id": "dev", "name": "Dev set", "args": {"qset": "main", "split": "dev"}},
+            {"id": "heldout", "name": "Held out (confirm only)", "args": {"qset": "main", "split": "heldout"}}]
+    sets += [{"id": f"fresh-{p.parent.name}", "name": f"Fresh set {p.parent.name}",
+              "args": {"qset": f"fresh-{p.parent.name}", "split": "dev"}} for p in sorted(data.glob("fresh/*/items.json"))]
+    if (data / "legalbench" / "items.json").exists():
+        sets.append({"id": "legalbench", "name": "LegalBench slice (real law)", "args": {"qset": "legalbench", "split": "dev"},
+                     "workflows": ["direct", "plan_prompt"]})
+    return sets
+
+
+def features() -> list[dict]:
+    """The product features in legal-eval's own list, and the kinds of question that test each one."""
+    path = _ensure_host() / "data" / "features.json"
+    return json.loads(path.read_text())["features"] if path.exists() else []
+
+
 def load_plan(arm: str) -> dict:
     host = _ensure_host()
     arm = validate_arm(arm)
@@ -135,7 +172,7 @@ def run_case(case: dict, *, agent, plan: dict, settings: dict) -> dict:
     from legaleval.blocks import Graph
     from legaleval.runner import run_fixed, run_single
 
-    log = MemoryLog()
+    log = MemoryLog(settings.get("on_event"))
     arm = plan.get("plan_id") or "direct"
     g = Graph.of(B.load_lawpack(), case["matter_graph"])
     if arm == "fixed_plan" or (plan.get("nodes") and len(plan["nodes"]) > 1):
