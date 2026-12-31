@@ -8,16 +8,18 @@ const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({
   '"': "&quot;",
   "'": "&#39;",
 }[ch]));
-const TABS = ["observe", "compare", "pipeline", "picked"];
+const TABS = ["run", "runs", "analysis", "features", "observe", "compare", "pipeline", "picked"];
+const onShow = {};  // run.js fills this in: what to load when a page opens
 
 function show(tab) {
   document.querySelectorAll("nav button").forEach(b => b.setAttribute("aria-selected", String(b.dataset.tab === tab)));
   TABS.forEach(id => { $(id).hidden = id !== tab; });
+  onShow[tab]?.();
 }
 document.querySelectorAll("nav button").forEach(b => { b.onclick = () => { location.hash = b.dataset.tab; }; });
 const fromHash = () => {
   const button = document.querySelector(`nav button[data-tab="${CSS.escape(location.hash.slice(1))}"]`);
-  show(button && !button.hidden ? button.dataset.tab : "observe");
+  show(button && !button.hidden ? button.dataset.tab : "run");
 };
 addEventListener("hashchange", fromHash);
 fromHash();
@@ -62,13 +64,19 @@ const row = (name, under, middle, right, detail) => `<details class="fr"><summar
 const more = (title, body) => `<details class="more card"><summary>${esc(title)}</summary>${body}</details>`;
 const tally = (count) => count?.[1] ? `${count[0]}/${count[1]}` : "";
 
+let checkPill = ["Loading", ""];
+function pill(text, kind) {
+  $("status").textContent = text;
+  $("pill").className = "pill " + kind;
+}
+
 async function load() {
   const [observe, picked, pipeline] = await Promise.all(
     ["/api/observe", "/api/picked", "/api/pipeline"].map(async url => (await fetch(url)).json()));
   $("project").textContent = observe.project || "";
   const last = (observe.history || []).at(-1);
-  $("status").textContent = last ? (last.ok ? "Last check passed" : "Last check failed") : "No checks yet";
-  $("pill").className = "pill" + (last ? (last.ok ? " ok" : " bad") : "");
+  checkPill = last ? (last.ok ? ["Last check passed", "ok"] : ["Last check failed", "bad"]) : ["No checks yet", ""];
+  pill(...checkPill);
   // A project has either single models or a pipeline to show. Hide the pages with nothing on them.
   if (picked.pick || pipeline.pick) {
     const empty = { compare: !picked.pick, picked: !picked.pick, pipeline: !pipeline.pick };
@@ -88,11 +96,11 @@ function renderObserve(data) {
   const rows = runs.map(r => `<tr><td>${agentName(r.agent)}</td><td>${esc(r.arm)}</td><td class="num">${esc(pct(r.pair_consistency))}</td><td class="num">${esc(pct(r.accuracy))}</td><td class="num">${esc(r.n_items || 0)}</td><td><small>${esc(r.run_id)}</small></td></tr>`).join("");
   const regs = hist.map(h => `<tr><td><span class="chip ${h.ok ? "ok" : "bad"}">${h.ok ? "passed" : "failed"}</span></td><td class="num">${esc(pct(h.score))}</td><td class="num">${h.previous == null ? "—" : esc(pct(h.previous))}</td><td class="num">${h.must_pass.length ? `${h.must_pass.filter(c => c.ok).length} of ${h.must_pass.length}` : "—"}</td><td>${esc((h.failures || []).join("; "))}${h.unsteady.length ? `<small>Right in some runs but not all: ${esc(h.unsteady.join(", "))}</small>` : ""}<small>${esc(h.run_id)}</small></td></tr>`).join("");
   const must = ((hist[0] || {}).must_pass || []).slice().sort((a, b) => a.ok - b.ok).map(c => `<tr><td><span class="chip ${c.ok ? "ok" : "bad"}">${c.ok ? "right" : "wrong"}</span></td><td>${esc(c.id)}</td><td>${esc(c.what_went_wrong || "—")}</td><td class="num">${esc(c.right_runs[0])} of ${esc(c.right_runs[1])} runs</td></tr>`).join("");
-  $("observe").innerHTML = top_("Runs and checks", data.pinned ? "The chosen setup is what each check tests again." : "No setup has been chosen yet. Run <code>lab compare</code> to choose one.")
+  $("observe").innerHTML = top_("Checks", data.pinned ? "The chosen setup is what each check tests again." : "No setup has been chosen yet. Run <code>lab compare</code> to choose one.")
     + (data.pinned ? `<div class="card"><h2>Chosen setup</h2>${agentName(data.pinned.agent)}<p class="note">Workflow: ${esc(data.pinned.arm)}</p></div>` : "")
     + `<div class="card"><h2>Checks</h2>${table(["Result", "Score", "Before", "Must-pass", "Details"], regs, "No checks yet. Run <code>lab check</code>.")}</div>`
     + (must.length ? `<div class="card"><h2>Must-pass cases, last check</h2>${table(["Result", "Case", "What went wrong before", "Right in"], must, "")}</div>` : "")
-    + `${more(`Every run (${runs.length})`, table(["Model", "Workflow", "Pair consistency", "Accuracy", "Cases", "Run"], rows, "No runs yet. Run <code>lab compare --offline</code>."))}`;
+    + `${more(`Runs from the command line (${runs.length})`, table(["Model", "Workflow", "Pair consistency", "Accuracy", "Cases", "Run"], rows, "No runs yet. Run <code>lab compare --offline</code>."))}`;
 }
 
 function renderCompare(data) {
@@ -172,4 +180,4 @@ function renderPicked(data) {
       <div class="bar"><span data-width="${share}"></span></div>`);
 }
 
-load().catch(err => { $("status").textContent = String(err); $("pill").className = "pill bad"; });
+load().catch(err => pill(String(err), "bad"));

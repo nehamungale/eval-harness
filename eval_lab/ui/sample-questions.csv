@@ -1,0 +1,11 @@
+feature,question,answer,options,context,twin,severity
+Sample: return dates,"The parcel arrived on 3 March 2025. What is the last day to send it back?",2025-03-17,,"Items can be sent back up to 14 days after the day they arrive.",dates1,severe
+Sample: return dates,"The parcel arrived on 20 February 2025. What is the last day to send it back?",2025-03-06,,"Items can be sent back up to 14 days after the day they arrive.",dates1,severe
+Sample: return dates,"The buyer sent the lamp back 15 days after it arrived. Was that in time?",no,,"Items can be sent back up to 14 days after the day they arrive.",dates2,severe
+Sample: return dates,"The buyer sent the lamp back 13 days after it arrived. Was that in time?",yes,,"Items can be sent back up to 14 days after the day they arrive.",dates2,severe
+Sample: who pays,"The buyer changed their mind. Who pays the return postage?",buyer,buyer|seller,"The seller pays return postage for faulty items. In every other case the buyer pays.",pays1,moderate
+Sample: who pays,"The kettle leaks from a cracked seam. Who pays the return postage?",seller,buyer|seller,"The seller pays return postage for faulty items. In every other case the buyer pays.",pays1,moderate
+Sample: who pays,"Three items cost 12 dollars each and postage is 5 dollars. What is the total in dollars?",36,,"Postage is free on orders of 30 dollars or more.",pays2,moderate
+Sample: who pays,"Two items cost 12 dollars each and postage is 5 dollars. What is the total in dollars?",29,,"Postage is free on orders of 30 dollars or more.",pays2,moderate
+Sample: claim or fact,"Does the record show that the parcel was delivered?",yes,,"Courier scan, 4 May: delivered to the front desk and signed for. Buyer email, 5 May: thank you, it is here.",facts1,severe
+Sample: claim or fact,"Does the record show that the parcel was delivered?",undetermined,,"Seller email, 5 May: we believe the parcel was delivered. The courier has no scan after 2 May. The buyer has not replied.",facts1,severe

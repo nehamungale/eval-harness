@@ -261,15 +261,21 @@ class OllamaProvider(BaseProvider):
         self.host = require_safe_base_url(host.rstrip("/"))
 
     def complete(self, system: str, user: str, item: dict | None = None, stage: str = "answer") -> tuple[str, dict]:
+        options: dict[str, Any] = {"temperature": float(os.environ.get("TEMPERATURE", 0))}
+        # Ollama silently cuts a prompt longer than its context, and repeats need their own seed.
+        for option, env in (("seed", "SEED"), ("num_ctx", "OLLAMA_NUM_CTX")):
+            if os.environ.get(env):
+                options[option] = int(os.environ[env])
         body = json.dumps({
             "model": self.model,
             "stream": False,
-            "options": {"temperature": float(os.environ.get("TEMPERATURE", 0))},
+            "options": options,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         }).encode()
         data = self.http(f"{self.host}/api/chat", body, {"content-type": "application/json"}, 600)
         text = re.sub(r"<think>.*?</think>", "", (data.get("message") or {}).get("content") or "", flags=re.S)
-        return text, {"in": data.get("prompt_eval_count", 0), "out": data.get("eval_count", 0)}
+        return text, {"in": data.get("prompt_eval_count", 0), "out": data.get("eval_count", 0),
+                      "truncated": data.get("done_reason") == "length"}
 
 
 class BatchClient:

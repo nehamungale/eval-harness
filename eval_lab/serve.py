@@ -4,13 +4,15 @@ from __future__ import annotations
 import json
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlparse
 
 from .config import LabConfig, load_config
 from .dotenv import load_dotenv
+from .lab_api import ApiError, Lab
 from .safety import validate_run_id
 
 UI = Path(__file__).resolve().parent / "ui"
+MAX_BODY = 4_000_000
 
 SAFE_RUN_FIELDS = (
     "run_id",
@@ -138,7 +140,9 @@ def host_allowed(host_header: str | None, port: int) -> bool:
     return host in allowed
 
 
-def make_handler(cfg: LabConfig):
+def make_handler(cfg: LabConfig, lab: Lab | None = None):
+    lab = lab or Lab(cfg)
+
     class Handler(SimpleHTTPRequestHandler):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, directory=str(UI), **kwargs)
@@ -168,10 +172,20 @@ def make_handler(cfg: LabConfig):
             self.end_headers()
             self.wfile.write(body)
 
+        def _lab(self, call, *args):
+            try:
+                return self._json(call(*args))
+            except ApiError as exc:
+                return self._json(exc.payload, exc.status)
+            except Exception as exc:  # answer, so the page can say what went wrong
+                return self._json({"error": f"{type(exc).__name__}: {exc}"[:300]}, 500)
+
         def do_GET(self):
             if self._reject_host():
                 return
             parsed = urlparse(self.path)
+            if parsed.path.startswith("/api/lab/"):
+                return self._lab(lab.get, parsed.path.removeprefix("/api/lab/"), dict(parse_qsl(parsed.query)))
             if parsed.path in ("/", "/index.html", "/lab.html"):
                 self.path = "/lab.html"
                 return SimpleHTTPRequestHandler.do_GET(self)
@@ -200,7 +214,24 @@ def make_handler(cfg: LabConfig):
         def do_POST(self):
             if self._reject_host():
                 return
-            self._json({"error": "read-only lab UI"}, 405)
+            # Only this page may post. A JSON content type makes a browser ask first when another
+            # site's page tries, and the answer is always no.
+            json_body = (self.headers.get("content-type") or "").startswith("application/json")
+            if not json_body or self.headers.get("Origin", f"http://{self.headers['Host']}") != f"http://{self.headers['Host']}":
+                return self._json({"error": "posts only from the lab page"}, 403)
+            if not self.path.startswith("/api/lab/"):
+                return self._json({"error": "not found"}, 404)
+            length = self.headers.get("content-length") or "0"
+            if not length.isdigit() or int(length) > MAX_BODY:
+                self.close_connection = True  # the body is left unread
+                return self._json({"error": "too big: 4 MB at most"}, 413)
+            try:
+                body = json.loads(self.rfile.read(int(length)) or b"{}")
+            except ValueError:
+                body = None
+            if not isinstance(body, dict):
+                return self._json({"error": "expected a JSON object"}, 400)
+            return self._lab(lab.post, self.path.removeprefix("/api/lab/"), body)
 
         def do_HEAD(self):
             if self._reject_host():
@@ -215,6 +246,12 @@ def serve(cfg: LabConfig | None = None, host: str = "127.0.0.1", port: int = 876
     cfg = cfg or load_config()
     if host not in {"127.0.0.1", "localhost"}:
         raise SystemExit("the lab binds to 127.0.0.1 only")
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(cfg))
+    lab = Lab(cfg)
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(cfg, lab))
     print(f"eval lab on http://127.0.0.1:{port}")
-    httpd.serve_forever()
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        lab.close()

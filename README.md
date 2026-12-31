@@ -17,6 +17,7 @@ python3 -m pip install -e ".[dev]"
 # See it work, with made-up data and no keys
 python3 examples/support-pipeline/try_recorder.py
 lab --config examples/support-pipeline/lab.yaml compare
+./lab.sh                                             # the lab, at http://127.0.0.1:8766
 ```
 
 Then `lab init ../your-product` drafts the connection to your own product. Keep the drafts, cases and logs in the product's repository, not this one.
@@ -55,7 +56,7 @@ python3 -m eval_lab --config packs/toy/lab.yaml check
 # Draft a binding for a new host; review drafts before accepting
 python3 -m eval_lab init ../legal-eval
 
-# Local lab UI (127.0.0.1 only)
+# Local lab UI: upload questions, start and stop runs (127.0.0.1 only)
 ./lab.sh                  # http://127.0.0.1:8766
 ```
 
@@ -213,7 +214,23 @@ A mix is an ordinary agent spec, so it also works with `run --agent "pipeline:*=
 
 ## UI
 
-`./lab.sh` serves Runs (runs, checks), Compare, Pipeline (combined score, stage by stage, mixes tried), and How it was picked (funnel, head-to-head grid, scores by trap kind, spend vs running everything). The server binds `127.0.0.1` only, rejects unexpected `Host` headers, and serves summary fields rather than per-item model outputs.
+`./lab.sh` opens at http://127.0.0.1:8766. It works straight after setup, with a made-up sample set and test agents that need no model or key.
+
+| Page | What it's for |
+|---|---|
+| **Run** | Pick questions, a model and a workflow, and watch each question go through. Pause, stop after a question, and resume. Upload your own questions here. |
+| **Runs** | Leaderboard and every run started from the page: replay, resume, or tick two to compare them question by question. |
+| **Analysis** | Which step wrong answers start at, for each kind of question. |
+| **Features** | The cheapest model that clears each feature's bar with 95% confidence and no more severe wrong answers than allowed. |
+| **Checks**, **Compare**, **Pipeline**, **How it was picked** | Results of `lab check` and `lab compare`. |
+
+**Models.** Ollama models on your computer are listed by themselves. For Claude, GPT or Gemini, put the key in `.env` and restart the lab. Runs pause at `budget.max_dollars` when `lab.yaml` sets one; each resume gets the full limit again.
+
+**Your own questions.** Upload a CSV or JSON file with `feature`, `question` and `answer` (yes/no, one of the `options`, a number or a date), and optionally `context`, `twin` and `severity`. The page has a template. Sets not marked made-up or public are never sent to Gemini or Ollama's cloud, whose free tiers may keep prompts; Claude and GPT are allowed.
+
+**Your product's questions** appear too when its `lab.yaml` is used: `python3 -m eval_lab --config path/to/lab.yaml serve`. An adapter can offer more with `question_sets()`, `WORKFLOWS` and `features()`; see `packs/legal/target.py`. legal-eval's own questions show only when its private checkout is present.
+
+Uploads and full run logs, including questions and model answers, stay in `.lab/<project>/lab/`, which Git ignores. The server binds `127.0.0.1` only, rejects unexpected `Host` headers, and accepts changes only from its own page.
 
 ## Security and reproducibility
 
